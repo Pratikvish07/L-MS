@@ -1,6 +1,7 @@
 import type { LectureMetadata } from './recording.types';
 
-export type CommandType = 'start' | 'stop' | 'retry_upload';
+/** flip_camera: the teacher switches the classroom phone's camera remotely (the phone is mounted out of reach). */
+export type CommandType = 'start' | 'stop' | 'retry_upload' | 'flip_camera';
 
 /** Written only by the paired faculty account. */
 export interface DeviceCommand {
@@ -25,6 +26,8 @@ export interface MountStatus {
   /** Classroom the tripod is locked to by the admin ('' if not locked). */
   classroomId: string;
   classroomName: string;
+  /** Camera the classroom phone is currently using. */
+  camera?: 'front' | 'back';
 }
 
 export interface ActiveSession {

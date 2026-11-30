@@ -38,7 +38,7 @@ export function ControlCodeCard({ code, secondsLeft, compact, light }: ControlCo
       <View style={[styles.track, { backgroundColor: light ? colors.primarySoft : colors.darkBorder }]}>
         <View style={[styles.fill, { width: `${fraction * 100}%`, backgroundColor: urgent ? colors.amber : colors.primary }]} />
       </View>
-      <Text style={[styles.hint, light && { color: colors.textMuted }, urgent && { color: colors.amber }]}>New code in {secondsLeft}s · enter it in the instructor app</Text>
+      <Text style={[styles.hint, light && { color: colors.textMuted }, urgent && { color: colors.amber }]}>{code ? `New code in ${secondsLeft}s · enter it in the instructor app` : "Creating a code…"}</Text>
     </View>
   );
 }

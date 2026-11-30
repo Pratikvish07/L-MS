@@ -1,123 +1,55 @@
 import { Ionicons } from '@expo/vector-icons';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
-
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '@/components/common/AppButton';
 import { ErrorBanner } from '@/components/common/ErrorBanner';
 import { colors, radius } from '@/constants/theme';
-import { claimPairingCode } from '@/services/pairing.service';
+import { claimClassroomQr, claimPairingCode, isRegisteredFaculty, NOT_REGISTERED_MESSAGE, parseClassroomQr } from '@/services/pairing.service';
 import type { AppUser } from '@/types/auth.types';
 import type { Pairing } from '@/types/pairing.types';
-import { isValidPairingCode, normalizePairingCode, PAIRING_CODE_LENGTH } from '@/utils/validation';
+import { isValidPairingCode } from '@/utils/validation';
 
-interface ControlCodeFormProps {
-  faculty: AppUser;
-  title?: string;
-  onClaimed?: (pairing: Pairing) => void;
-}
+interface ControlCodeFormProps { faculty: AppUser; title?: string; onClaimed?: (pairing: Pairing) => void; }
 
-/** Faculty phone: type the 6-digit code shown on the classroom phone to control it. */
+/**
+ * Faculty connects by scanning the classroom's printed QR (for phones mounted out of reach) or the
+ * QR on the classroom phone itself. Only registered faculty (Role Master role + Instructor ID) can.
+ */
 export function ControlCodeForm({ faculty, title = 'Connect recorder', onClaimed }: ControlCodeFormProps) {
-  const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
-
-  const submit = async (value = code) => {
-    if (!isValidPairingCode(value)) {
-      setError(`Enter the ${PAIRING_CODE_LENGTH}-digit code shown on the classroom phone.`);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setSuccess(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [permission, requestPermission] = useCameraPermissions();
+  const registered = isRegisteredFaculty(faculty);
+  const submit = async (data: string) => {
+    const classroom = parseClassroomQr(data);
+    const code = classroom ? '' : data.match(/(?:code=)?(\d{6})/)?.[1] ?? data.trim();
+    if (!classroom && !isValidPairingCode(code)) { setError('This is not a classroom QR or a classroom phone QR.'); return; }
+    setBusy(true); setError(null); setSuccess(null);
     try {
-      const pairing = await claimPairingCode(faculty, value);
-      setCode('');
-      setSuccess(`You now control ${pairing.deviceName}.`);
-      onClaimed?.(pairing);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not connect.');
-      setCode('');
-    } finally {
-      setBusy(false);
+      const pairing = classroom ? await claimClassroomQr(faculty, classroom.classroomId, classroom.key) : await claimPairingCode(faculty, code);
+      setSuccess(`You now control ${pairing.deviceName}.`); onClaimed?.(pairing);
     }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not connect.'); }
+    finally { setBusy(false); }
   };
-
-  const onChange = (text: string) => {
-    const next = normalizePairingCode(text);
-    setCode(next);
-    setError(null);
-    // Codes change every 30 s, so submit as soon as all digits are in.
-    if (next.length === PAIRING_CODE_LENGTH && !busy) submit(next);
+  const openScanner = async () => {
+    if (!registered) { setError(NOT_REGISTERED_MESSAGE); return; }
+    if (!permission?.granted) { const result = await requestPermission(); if (!result.granted) { setError('Camera permission is required to scan the Mount Phone QR code.'); return; } }
+    setError(null); setScannerOpen(true);
   };
-
-  return (
-    <View style={styles.card}>
-      <View style={styles.header}>
-        <Ionicons name="keypad-outline" size={22} color={colors.primary} />
-        <Text style={styles.title}>{title}</Text>
-      </View>
-      <Text style={styles.help}>
-        Type the {PAIRING_CODE_LENGTH}-digit code shown on the classroom recorder phone. It changes every 30 seconds.
-      </Text>
-      <View style={styles.inputRow}>
-        {/* Six boxes for display; one transparent input on top receives typing, paste and one-time-code autofill. */}
-        <View style={styles.boxes} pointerEvents="none">
-          {Array.from({ length: PAIRING_CODE_LENGTH }, (_, index) => (
-            <View key={index} style={[styles.box, index === code.length && !busy && styles.boxActive, index < code.length && styles.boxFilled]}>
-              <Text style={styles.boxText}>{code[index] ?? ''}</Text>
-            </View>
-          ))}
-        </View>
-        <TextInput
-          accessibilityLabel={`${PAIRING_CODE_LENGTH}-digit control code`}
-          value={code}
-          onChangeText={onChange}
-          keyboardType="number-pad"
-          inputMode="numeric"
-          maxLength={PAIRING_CODE_LENGTH}
-          caretHidden
-          autoComplete="one-time-code"
-          textContentType="oneTimeCode"
-          editable={!busy}
-          style={styles.input}
-        />
-        {busy && <ActivityIndicator color={colors.primary} style={styles.spinner} />}
-      </View>
-      {error && <ErrorBanner message={error} />}
-      {success && (
-        <View style={styles.success} accessibilityLiveRegion="polite">
-          <Ionicons name="checkmark-circle" size={18} color={colors.green} />
-          <Text style={styles.successText}>{success}</Text>
-        </View>
-      )}
-      <AppButton title="Connect" icon="link-outline" onPress={() => submit()} loading={busy} disabled={code.length !== PAIRING_CODE_LENGTH} />
-    </View>
-  );
+  const onScanned = (data: string) => { if (busy) return; setScannerOpen(false); void submit(data); };
+  return <View style={styles.card}>
+    <View style={styles.header}><Ionicons name="qr-code-outline" size={22} color={colors.primary} /><Text style={styles.title}>{title}</Text></View>
+    <Text style={styles.help}>Scan the classroom QR printed near your desk. You can also scan the QR on the classroom phone screen if you can reach it.</Text>
+    {error && <ErrorBanner message={error} />}
+    {success && <View style={styles.success}><Ionicons name="checkmark-circle" size={18} color={colors.green} /><Text style={styles.successText}>{success}</Text></View>}
+    <AppButton title="Scan classroom QR" icon="qr-code-outline" onPress={() => void openScanner()} loading={busy} disabled={busy || !registered} />
+    {!registered && <Text style={styles.help}>{NOT_REGISTERED_MESSAGE}</Text>}
+    <Modal visible={scannerOpen} animationType="slide" onRequestClose={() => setScannerOpen(false)}><View style={styles.scanner}><CameraView style={StyleSheet.absoluteFill} barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={({ data }) => onScanned(data)} /><View style={styles.scannerOverlay}><Text style={styles.scannerTitle}>Scan the classroom QR</Text><Pressable style={styles.closeScanner} onPress={() => setScannerOpen(false)}><Text style={styles.closeText}>Cancel</Text></Pressable></View></View></Modal>
+  </View>;
 }
 
-const styles = StyleSheet.create({
-  card: {
-    padding: 16,
-    gap: 12,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { fontSize: 16, fontWeight: '700', color: colors.text },
-  help: { fontSize: 13, color: colors.textMuted, lineHeight: 19 },
-  inputRow: { justifyContent: 'center' },
-  boxes: { flexDirection: 'row', justifyContent: 'center', gap: 8 },
-  box: { width: 44, height: 54, borderRadius: 12, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
-  boxActive: { borderColor: colors.primary, backgroundColor: colors.surface },
-  boxFilled: { borderColor: '#C4B5FD', backgroundColor: colors.primarySoft },
-  boxText: { fontSize: 24, fontWeight: '800', color: colors.primaryDark, fontVariant: ['tabular-nums'] },
-  // Invisible but focusable: covers the boxes so a tap anywhere opens the keyboard.
-  input: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, color: 'transparent', fontSize: 1, opacity: 0.02 },
-  spinner: { position: 'absolute', right: 16 },
-  success: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  successText: { fontSize: 14, color: colors.green, fontWeight: '600' },
-});
+const styles = StyleSheet.create({ card: { padding: 16, gap: 12, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }, header: { flexDirection: 'row', alignItems: 'center', gap: 10 }, title: { fontSize: 16, fontWeight: '700', color: colors.text }, help: { fontSize: 13, color: colors.textMuted, lineHeight: 19 }, success: { flexDirection: 'row', alignItems: 'center', gap: 8 }, successText: { fontSize: 14, color: colors.green, fontWeight: '600' }, scanner: { flex: 1, backgroundColor: '#000' }, scannerOverlay: { flex: 1, alignItems: 'center', justifyContent: 'space-between', padding: 50 }, scannerTitle: { color: '#fff', fontSize: 18, fontWeight: '700', textAlign: 'center' }, closeScanner: { backgroundColor: '#fff', paddingHorizontal: 24, paddingVertical: 12, borderRadius: 24 }, closeText: { color: colors.text, fontWeight: '700' } });

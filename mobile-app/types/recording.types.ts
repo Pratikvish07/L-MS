@@ -5,6 +5,7 @@ export type RecordingStatus =
   | 'uploading'
   | 'uploaded'
   | 'published'
+  | 'archived'
   | 'failed';
 
 export type PublicationStatus = 'unpublished' | 'published';

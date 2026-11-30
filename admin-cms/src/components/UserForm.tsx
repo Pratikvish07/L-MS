@@ -9,6 +9,7 @@ const ROLE_LABEL: Record<UserRole, string> = {
   faculty: 'Faculty',
   mount: 'Mount device (tripod phone)',
   admin: 'Administrator',
+  webmaster: 'Webmaster (technical)',
   student: 'Student',
 };
 

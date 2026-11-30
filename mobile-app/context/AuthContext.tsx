@@ -1,6 +1,7 @@
 import { createContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { onAuthChanged, signOut, subscribeToProfile } from '@/services/auth.service';
+import { registerForPush } from '@/services/push.service';
 import type { AppUser } from '@/types/auth.types';
 
 type AuthStatus = 'loading' | 'signedOut' | 'unauthorized' | 'signedIn';
@@ -50,6 +51,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const inactive = profile && !profile.active && !pending ? `${profile.email} is switched off. In Admin → User Manager tick "Active" for it.` : null;
             setError(pending ? 'Your student registration is awaiting administrator approval.' : inactive ?? (profile ? null : `${sessionUser.email}: ${reason ?? 'Your account is not authorised for this app. Contact your administrator.'}`));
             setStatus(profile?.active ? 'signedIn' : 'unauthorized');
+            // Faculty and students get notifications; the classroom phone gets admin wake pushes.
+            if (profile?.active) void registerForPush(profile.uid);
           },
           (profileError) => {
             clearTimeout(profileTimer);

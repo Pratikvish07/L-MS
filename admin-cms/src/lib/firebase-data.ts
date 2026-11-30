@@ -1,11 +1,14 @@
 import { deleteApp, getApp, initializeApp } from 'firebase/app';
 import { createUserWithEmailAndPassword, getAuth, inMemoryPersistence, updateProfile } from 'firebase/auth';
-import { collection, deleteDoc, doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { addDoc, arrayUnion, collection, deleteDoc, doc, getDocs, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+
+import { logAudit } from './audit';
+import { currentSettings } from './settings';
 
 import { toIso } from './format';
-import { firestore } from './firebase';
+import { firebaseAuth, firestore } from './firebase';
 import { deleteApiVideo, getApiVideos, type ApiVideo } from './video-api';
-import type { AppUser, Batch, Chapter, Classroom, Degree, MountDevice, Recording, RecordingStatus, Stream, Subject, UserRole } from './types';
+import type { AppUser, Batch, Chapter, Classroom, DeviceCondition, DeviceHealth, Degree, MountDevice, Recording, RecordingStatus, StatusEvent, Stream, Subject, UserRole } from './types';
 
 type Row = Record<string, any>;
 type Unsubscribe = () => void;
@@ -28,6 +31,10 @@ function toRecording(id: string, metadata: Row, video?: ApiVideo): Recording {
   const { topic: titleTopic, sessionId: parsedSessionId } = splitTitle(video?.title ?? '');
   const createdAt = toIso(video?.created_at ?? metadata.createdAt ?? '');
   const videoUrl = video?.video_url ?? (Array.isArray(metadata.partFileIds) ? String(metadata.partFileIds[0] ?? '') : '');
+  // The video API is the source of truth: if it has the file, the upload worked, even when the
+  // final "uploaded" save to Firestore was lost (e.g. quota block) and Firestore still says failed.
+  const savedStatus = String(metadata.status ?? '');
+  const apiConfirmed = !!video && savedStatus !== 'uploaded' && savedStatus !== 'published';
   return {
     id, sessionId: String(metadata.sessionId ?? (parsedSessionId || id)),
     courseId: String(metadata.courseId ?? ''), courseName: String(metadata.courseName ?? ''),
@@ -44,11 +51,14 @@ function toRecording(id: string, metadata: Row, video?: ApiVideo): Recording {
     fileSizeBytes: Number(metadata.fileSizeBytes ?? 0) || 0, mimeType: String(video?.mime_type ?? metadata.mimeType ?? ''),
     storagePath: videoUrl, videoApiId: video ? String(video.id) : String(metadata.videoApiId ?? ''), partFileIds: videoUrl ? [videoUrl] : [],
     thumbnailPath: video?.thumbnail_url ?? '',
-    status: (metadata.status ?? (video ? 'uploaded' : 'ready')) as RecordingStatus,
-    publicationStatus: (metadata.publicationStatus === 'published' ? 'published' : 'unpublished') as 'published' | 'unpublished',
-    uploadProgress: Number(metadata.uploadProgress ?? (video ? 100 : 0)), errorMessage: String(metadata.errorMessage ?? ''), notes: String(metadata.notes ?? ''),
+    status: (apiConfirmed ? 'uploaded' : (metadata.status ?? (video ? 'uploaded' : 'ready'))) as RecordingStatus,
+    publicationStatus: (apiConfirmed || metadata.publicationStatus === 'published' ? 'published' : 'unpublished') as 'published' | 'unpublished',
+    uploadProgress: apiConfirmed ? 100 : Number(metadata.uploadProgress ?? (video ? 100 : 0)), errorMessage: apiConfirmed ? '' : String(metadata.errorMessage ?? ''), notes: String(metadata.notes ?? ''),
     startedAt: toIso(metadata.startedAt), endedAt: toIso(metadata.endedAt), uploadedAt: toIso(metadata.uploadedAt ?? (video ? createdAt : '')),
     publishedAt: toIso(metadata.publishedAt), createdAt, updatedAt: toIso(metadata.updatedAt ?? video?.updated_at ?? createdAt),
+    statusHistory: Array.isArray(metadata.statusHistory)
+      ? (metadata.statusHistory as Row[]).map((e): StatusEvent => ({ event: String(e.event ?? ''), at: toIso(e.at), ...(e.detail ? { detail: String(e.detail) } : {}) })).sort((a, b) => a.at.localeCompare(b.at))
+      : [],
   } satisfies Recording;
 }
 
@@ -63,9 +73,42 @@ function mappedRecordings(): Recording[] {
     return toRecording(id, { ...(entry?.[1] ?? {}), ...(editRows[id] ?? {}) }, video);
   });
   const notUploaded = Object.entries(metadataRows).filter(([docId]) => !matched.has(docId)).map(([docId, row]) => toRecording(docId, row));
-  return [...fromApi, ...notUploaded].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+  // One card per lecture: if the same lecture reached the video server more than once, keep the
+  // copy Firestore points to (videoApiId), else the newest. Extra copies stay in Video Library.
+  const bySession = new Map<string, Recording>();
+  for (const rec of fromApi) {
+    const key = rec.sessionId || rec.id;
+    const kept = bySession.get(key);
+    const linked = (r: Recording) => String(metadataRows[r.sessionId]?.videoApiId ?? '') === r.videoApiId;
+    if (!kept || (linked(rec) && !linked(kept)) || (linked(rec) === linked(kept) && rec.createdAt > kept.createdAt)) bySession.set(key, rec);
+  }
+  return [...bySession.values(), ...notUploaded].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
 }
-function emitRecordings() { recordingListener?.(mappedRecordings()); }
+// Lectures whose video is on the video server but Firestore missed the "uploaded" save
+// (e.g. during a quota block). They are repaired once, so the instructor and student apps,
+// which read Firestore, show them as uploaded too. Each ID is tried at most once per page load.
+const repaired = new Set<string>();
+function repairLostUploads() {
+  for (const video of apiVideos) {
+    const { sessionId } = splitTitle(video.title ?? '');
+    const row = sessionId ? metadataRows[sessionId] : undefined;
+    if (!row || repaired.has(sessionId)) continue;
+    const status = String(row.status ?? '');
+    if (status === 'uploaded' || status === 'published') continue;
+    if (status === 'recording' || status === 'paused') continue; // still in progress elsewhere
+    repaired.add(sessionId);
+    const url = String(video.video_url ?? video.video_path ?? '');
+    // Same publication policy as a normal upload (Settings -> publish automatically).
+    const publish = currentSettings().autoPublish;
+    void updateDoc(doc(firestore, 'recordings', sessionId), {
+      status: 'uploaded', uploadProgress: 100, errorMessage: null, videoApiId: String(video.id),
+      ...(url ? { partFileIds: [url] } : {}), uploadedAt: toIso(video.created_at ?? '') || now(),
+      ...(publish ? { publicationStatus: 'published', publishedAt: now() } : {}), updatedAt: now(),
+      statusHistory: arrayUnion({ event: publish ? 'published' : 'ready_for_review', at: now(), detail: 'Upload confirmed by the video server' }),
+    }).catch(() => undefined);
+  }
+}
+function emitRecordings() { repairLostUploads(); recordingListener?.(mappedRecordings()); }
 
 /** onVideoApiStatus: a message while the video server fails, null once it works again. */
 export function subscribeRecordings(onData: (rows: Recording[]) => void, onError: OnError, onVideoApiStatus?: (message: string | null) => void): Unsubscribe {
@@ -101,25 +144,72 @@ export function subscribeRecordings(onData: (rows: Recording[]) => void, onError
   return () => { active = false; recordingListener = null; stopRecords(); stopEdits(); window.clearInterval(timer); };
 }
 
-async function saveRecordingFields(recording: Recording, fields: Partial<Recording>) {
+async function saveRecordingFields(recording: Recording, fields: Partial<Recording>, event?: string) {
   const match = Object.entries(metadataRows).find(([docId, row]) => docId === recording.id || String(row.videoApiId ?? '') === recording.id || String(row.sessionId ?? '') === recording.sessionId);
-  if (match) await updateDoc(doc(firestore, 'recordings', match[0]), { ...fields, updatedAt: now() });
+  const history = event ? { statusHistory: arrayUnion({ event, at: now(), detail: 'Admin' }) } : {};
+  if (match) await updateDoc(doc(firestore, 'recordings', match[0]), { ...fields, ...history, updatedAt: now() });
   else await setDoc(doc(firestore, 'recordingEdits', recording.id), { ...editRows[recording.id], ...fields, updatedAt: now() }, { merge: true });
 }
-export function publishRecording(recording: Recording, publish: boolean) {
-  if (publish && recording.status !== 'uploaded' && recording.status !== 'published') return Promise.reject(new Error('Only uploaded recordings can be published.'));
-  return saveRecordingFields(recording, { publicationStatus: publish ? 'published' : 'unpublished', status: publish ? 'published' : 'uploaded', publishedAt: publish ? now() : '' });
+export async function publishRecording(recording: Recording, publish: boolean) {
+  if (publish && !['uploaded', 'published', 'archived'].includes(recording.status)) throw new Error('Only uploaded recordings can be published.');
+  logAudit(publish ? 'recording.published' : 'recording.unpublished', 'recording', recording.sessionId || recording.id, { topic: recording.topic });
+  await saveRecordingFields(recording, { publicationStatus: publish ? 'published' : 'unpublished', status: publish ? 'published' : 'uploaded', publishedAt: publish ? now() : '' }, publish ? 'published' : 'ready_for_review');
+  if (publish && recording.publicationStatus !== 'published') notifyBatchOfLecture(recording);
+}
+
+/**
+ * "New lecture available" for the lecture's batch (replaces the onRecordingChanged Cloud
+ * Function). Uses the course/batch saved on the lecture record, which is what students' rules check.
+ */
+function notifyBatchOfLecture(recording: Recording) {
+  const row = Object.entries(metadataRows).find(([docId, item]) => docId === recording.id || String(item.sessionId ?? '') === recording.sessionId)?.[1] ?? {};
+  const courseId = String(row.courseId ?? recording.courseId ?? '');
+  const batchId = String(row.batchId ?? recording.batchId ?? '');
+  if (!courseId || !batchId) return;
+  const subject = String(row.subjectName ?? recording.subjectName ?? '');
+  addDoc(collection(firestore, 'notifications'), {
+    kind: 'published', audience: 'batch', courseId, batchId, recordingId: recording.sessionId || recording.id,
+    title: 'New lecture available', message: `${subject ? `${subject}: ` : ''}${recording.topic || 'Lecture'}`.slice(0, 400),
+    status: 'published', read: false, createdAt: now(), createdBy: firebaseAuth.currentUser?.uid ?? '',
+  }).catch(() => undefined);
+}
+/** SRS 4.7 "Archived": hidden from students, kept on the video server. */
+export function archiveRecording(recording: Recording) {
+  logAudit('recording.archived', 'recording', recording.sessionId || recording.id, { topic: recording.topic });
+  return saveRecordingFields(recording, { publicationStatus: 'unpublished', status: 'archived', publishedAt: '' }, 'archived');
 }
 export type RecordingEdit = Pick<Recording, 'topic' | 'chapter' | 'className' | 'classroomId' | 'classroomName' | 'recordedAt'>;
 export function updateRecordingMetadata(id: string, edit: RecordingEdit) {
   const recording = mappedRecordings().find((item) => item.id === id);
-  return recording ? saveRecordingFields(recording, { ...edit, recordedAt: new Date(edit.recordedAt).toISOString() }) : Promise.reject(new Error('Recording was not found.'));
+  if (!recording) return Promise.reject(new Error('Recording was not found.'));
+  // FR-META-006: corrections keep the original values in the audit trail.
+  const before = Object.fromEntries(Object.keys(edit).map((key) => [key, recording[key as keyof RecordingEdit]]));
+  logAudit('recording.metadata_corrected', 'recording', recording.sessionId || recording.id, { before, after: edit });
+  return saveRecordingFields(recording, { ...edit, recordedAt: new Date(edit.recordedAt).toISOString() });
+}
+export async function attachUploadedVideo(recording: Recording, video: ApiVideo) {
+  const url = String(video.video_url ?? video.video_path ?? '');
+  if (!url) throw new Error('Video API did not return a playable video URL.');
+  await saveRecordingFields(recording, {
+    videoApiId: String(video.id),
+    partFileIds: [url],
+    storagePath: url,
+    fileSizeBytes: Number(video.file_size ?? recording.fileSizeBytes) || recording.fileSizeBytes,
+    mimeType: video.mime_type ?? recording.mimeType ?? 'video/mp4',
+    status: 'published',
+    publicationStatus: 'published',
+    uploadProgress: 100,
+    uploadedAt: toIso(video.created_at ?? '') || now(),
+    publishedAt: now(),
+    errorMessage: '',
+  });
 }
 export function saveRecordingNotes(id: string, notes: string) {
   const recording = mappedRecordings().find((item) => item.id === id);
   return recording ? saveRecordingFields(recording, { notes }) : Promise.reject(new Error('Recording was not found.'));
 }
 export async function deleteRecording(recording: Recording) {
+  logAudit('recording.deleted', 'recording', recording.sessionId || recording.id, { topic: recording.topic, facultyName: recording.facultyName, videoApiId: recording.videoApiId ?? '' });
   const apiVideo = apiVideos.find((video) => String(video.id) === recording.videoApiId);
   if (apiVideo?.slug) await deleteApiVideo(apiVideo.slug);
   else if (recording.videoApiId) throw new Error('Could not find this video on the video service. Refresh the Video Library and try again.');
@@ -141,6 +231,16 @@ export interface NewUser {
   phone?: string; gender?: string;
   classroomId?: string; classroomName?: string; degreeId?: string; streamId?: string; year?: number; batchId?: string; batchName?: string;
 }
+/** First active Role Master role for faculty (same name/code test as User Manager). */
+async function facultyRole() {
+  const roles = await getDocs(collection(firestore, 'roles')).catch(() => null);
+  const row = roles?.docs.find((item) => {
+    const text = `${item.get('name') ?? ''} ${item.get('code') ?? ''}`.toLowerCase();
+    return !['inactive', 'archived'].includes(String(item.get('status') ?? ''))
+      && !/(webmaster|admin|mount|tripod|stud)/.test(text) && /(faculty|instructor|teacher|staff)/.test(text);
+  });
+  return row ? { roleId: row.id, roleName: String(row.get('name') ?? '') } : {};
+}
 export async function createUser(input: NewUser) {
   const secondary = initializeApp(getApp().options, `user-${crypto.randomUUID()}`);
   const auth = getAuth(secondary);
@@ -155,22 +255,53 @@ export async function createUser(input: NewUser) {
       classroomId: input.classroomId ?? '', classroomName: input.classroomName ?? '', degreeId: input.degreeId ?? '',
       streamId: input.streamId ?? '', year: input.year ?? 0, batchId: input.batchId ?? '', batchName: input.batchName ?? '', createdAt: now(),
     };
-    await setDoc(doc(firestore, 'users', credential.user.uid), profile);
-    if (input.role === 'admin') await setDoc(doc(firestore, 'admins', credential.user.uid), { email: profile.email, role: 'admin', isActive: true });
+    // Faculty need a Role Master role (and Instructor ID) to connect classroom recorders.
+    await setDoc(doc(firestore, 'users', credential.user.uid), { ...profile, ...(input.role === 'faculty' ? await facultyRole() : {}) });
+    if (input.role === 'admin' || input.role === 'webmaster') await setDoc(doc(firestore, 'admins', credential.user.uid), { email: profile.email, role: input.role, isActive: true });
+    logAudit('user.created', 'user', credential.user.uid, { email: profile.email, role: input.role });
     return { uid: credential.user.uid };
   } finally { await deleteApp(secondary); }
 }
 export function updateUser(uid: string, fields: Partial<Pick<AppUser, 'displayName' | 'role' | 'active' | 'facultyId' | 'subject' | 'phone' | 'gender' | 'classroomId' | 'classroomName' | 'degreeId' | 'streamId' | 'year' | 'batchId' | 'batchName'>>) {
+  logAudit('user.updated', 'user', uid, { fields });
   return updateDoc(doc(firestore, 'users', uid), { ...fields, ...(fields.active !== undefined ? { approvalStatus: fields.active ? 'approved' : 'pending' } : {}) });
 }
-export function approveStudent(uid: string) { return updateDoc(doc(firestore, 'users', uid), { active: true, approvalStatus: 'approved', approvedAt: now() }); }
-export function deleteUserProfile(uid: string) { return deleteDoc(doc(firestore, 'users', uid)); }
+export function approveStudent(uid: string) { logAudit('user.approved', 'user', uid); return updateDoc(doc(firestore, 'users', uid), { active: true, approvalStatus: 'approved', approvedAt: now() }); }
+export function deleteUserProfile(uid: string) { logAudit('user.deleted', 'user', uid); return deleteDoc(doc(firestore, 'users', uid)); }
 
 export function subscribeMountDevices(onData: (devices: MountDevice[]) => void, onError: OnError): Unsubscribe {
   return onSnapshot(collection(firestore, 'pairings'), (snapshot) => onData(snapshot.docs.map((item) => {
     const row = item.data();
     return { mountUid: item.id, deviceName: String(row.deviceName ?? 'Mount device'), facultyUid: String(row.facultyUid ?? ''), facultyName: String(row.facultyName ?? ''), pairedAt: toIso(row.pairedAt), state: String(row.mountStatus?.state ?? 'idle'), lastSeen: Number(row.mountStatus?.lastSeen ?? 0), freeBytes: Number(row.mountStatus?.freeBytes ?? 0), sessionTopic: String(row.session?.metadata?.topic ?? '') };
   })), onError);
+}
+
+export function subscribeDeviceRegistry(onData: (devices: DeviceHealth[]) => void, onError: OnError): Unsubscribe {
+  return onSnapshot(collection(firestore, 'devices'), (snapshot) => onData(snapshot.docs.map((item) => {
+    const row = item.data();
+    return {
+      mountUid: item.id, deviceName: String(row.deviceName ?? 'Classroom phone'), accountEmail: String(row.accountEmail ?? ''),
+      platform: String(row.platform ?? ''), osVersion: String(row.osVersion ?? ''), appVersion: String(row.appVersion ?? ''),
+      classroomId: String(row.classroomId ?? ''), classroomName: String(row.classroomName ?? ''), state: String(row.state ?? 'idle'),
+      sessionId: String(row.sessionId ?? ''), controlledBy: String(row.controlledBy ?? ''), freeBytes: Number(row.freeBytes ?? 0),
+      storageStatus: row.storageStatus === 'critical' || row.storageStatus === 'low' ? row.storageStatus : 'ok',
+      micPermission: ['granted', 'denied', 'undetermined'].includes(row.micPermission) ? row.micPermission : 'unknown',
+      usbMic: row.usbMic === 'connected' || row.usbMic === 'missing' ? row.usbMic : 'unsupported', usbMicName: String(row.usbMicName ?? ''),
+      pendingUploads: Number(row.pendingUploads ?? 0), failedUploads: Number(row.failedUploads ?? 0),
+      lastError: String(row.lastError ?? ''), lastErrorAt: toIso(row.lastErrorAt), bootedAt: toIso(row.bootedAt), lastHeartbeat: Number(row.lastHeartbeat ?? 0), wakeRequestedAt: Number(row.wakeRequestedAt ?? 0), wakeAckFor: Number(row.wakeAckFor ?? 0), offlineNotifiedAt: String(row.offlineNotifiedAt ?? ''),
+    } satisfies DeviceHealth;
+  }).sort((a, b) => a.deviceName.localeCompare(b.deviceName))), onError);
+}
+
+/** FR-DEV-007 state of a classroom phone from its latest heartbeat. */
+export function deviceCondition(device: DeviceHealth, now: number, offlineMinutes: number, requireUsbMic = false): DeviceCondition {
+  if (!device.lastHeartbeat || now - device.lastHeartbeat > offlineMinutes * 60_000) return 'Offline';
+  if (device.state === 'recording' || device.state === 'paused') return 'Recording';
+  if (device.state === 'uploading' || device.state === 'saving') return 'Uploading';
+  if (device.micPermission === 'denied' || (requireUsbMic && device.usbMic === 'missing')) return 'Microphone Error';
+  if (device.storageStatus !== 'ok') return 'Storage Warning';
+  if (device.failedUploads > 0 || (device.lastErrorAt && now - Date.parse(device.lastErrorAt) < 60 * 60_000)) return 'Fault';
+  return 'Online';
 }
 
 function subscribeCatalog<T extends { id: string }>(name: string, onData: (rows: T[]) => void, onError: OnError, sort?: (a: T, b: T) => number): Unsubscribe {

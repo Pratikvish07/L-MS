@@ -601,3 +601,6 @@ iframe.preview-frame { background: var(--surface); }
 .setup-box { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; padding: 10px; border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.5; }
 .uid-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .uid { flex: 1 1 200px; min-width: 0; padding: 6px 8px; border-radius: 8px; background: var(--primary-soft); color: var(--primary-dark); font-size: 13px; word-break: break-all; user-select: all; }
+
+/* Why a lecture upload failed (shown on failed lecture cards). */
+.lecture-error { margin: 0; font-size: 12px; line-height: 1.4; color: #b42318; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-align: left; }

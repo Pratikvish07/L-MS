@@ -1,10 +1,14 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut as firebaseSignOut } from 'firebase/auth';
+import { logAudit } from '../lib/audit';
 import { doc, getDoc } from 'firebase/firestore';
 
 import { firebaseAuth, firestore } from '../lib/firebase';
 
-type Status = 'loading' | 'signedOut' | 'denied' | 'admin';
+// FR-AUTH-008: failed sign-ins are recorded by Google (Identity Platform logging, Cloud Logging),
+// not by this page: a signed-out browser cannot write to Firestore, and Cloud Functions are not deployed.
+
+type Status = 'loading' | 'signedOut' | 'denied' | 'admin' | 'webmaster';
 export interface CmsUser { uid: string; email: string; }
 interface AdminProfile { email?: string; role?: string; isActive?: boolean; displayName?: string; }
 interface AuthValue { status: Status; user: CmsUser | null; displayName: string; error: string | null; signIn: (email: string, password: string) => Promise<void>; signOut: () => Promise<void>; }
@@ -37,11 +41,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const adminSnapshot = await getDoc(doc(firestore, 'admins', account.uid));
       const data = adminSnapshot.exists() ? adminSnapshot.data() as AdminProfile : null;
       setProfile(data);
-      if (data?.role === 'admin' && data.isActive === true) {
+      if ((data?.role === 'admin' || data?.role === 'webmaster') && data.isActive === true) {
         setError(null);
-        setStatus('admin');
+        setStatus(data.role);
       } else {
-        setError(`No active admin record found at Firestore admins/${account.uid}. It must have role "admin" and isActive: true.`);
+        setError(`No active admin record found at Firestore admins/${account.uid}. It must have role "admin" (or "webmaster") and isActive: true.`);
         setStatus('denied');
       }
     } catch (cause) {
@@ -58,8 +62,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     error,
     signIn: async (email, password) => {
       await signInWithEmailAndPassword(firebaseAuth, email.trim().toLowerCase(), password);
+      logAudit('auth.login', 'user', firebaseAuth.currentUser?.uid ?? '');
     },
     signOut: async () => {
+      logAudit('auth.logout', 'user', firebaseAuth.currentUser?.uid ?? '');
       await firebaseSignOut(firebaseAuth);
     },
   }), [error, profile, status, user]);

@@ -6,6 +6,7 @@ import { ErrorBanner } from '@/components/common/ErrorBanner';
 import { LoadingView } from '@/components/common/LoadingView';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { ControlCodeForm } from '@/components/recording/ControlCodeForm';
+import { CameraSwitch } from '@/components/recording/CameraSwitch';
 import { MountStatusCard } from '@/components/recording/MountStatusCard';
 import { colors, radius } from '@/constants/theme';
 import { useCurrentUser } from '@/hooks/useAuth';
@@ -54,6 +55,7 @@ export default function DevicesScreen() {
         {pairing && (
           <>
             <MountStatusCard pairing={pairing} online={online} onPress={() => undefined} />
+            <CameraSwitch faculty={user} pairing={pairing} online={online} />
             <View style={styles.card}>
               <Text style={styles.row}>Connected {formatDateTime(pairing.pairedAt)}</Text>
               {pairing.mountStatus?.lastSeen ? (

@@ -10,6 +10,7 @@ import { LoadingView } from '@/components/common/LoadingView';
 import { GradientCard } from '@/components/common/Visuals';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { ControlCodeForm } from '@/components/recording/ControlCodeForm';
+import { CameraSwitch } from '@/components/recording/CameraSwitch';
 import { MountStatusCard } from '@/components/recording/MountStatusCard';
 import { RecordingCard } from '@/components/recording/RecordingCard';
 import { colors, radius } from '@/constants/theme';
@@ -46,7 +47,7 @@ export default function DashboardScreen() {
       <AppHeader
         title="Rayat Bahra University"
         left={{ icon: 'menu', label: 'Open profile', onPress: () => router.push('/profile') }}
-        right={{ icon: 'notifications-outline', label: 'Recent recordings', onPress: () => router.push('/recordings') }}
+        right={{ icon: 'notifications-outline', label: 'Notifications', onPress: () => router.push('/notifications' as any) }}
       />
       <ScrollView contentContainerStyle={styles.content}>
         <GradientCard style={{ gap: 16 }}>
@@ -104,6 +105,7 @@ export default function DashboardScreen() {
         <AppButton title="New Lecture" icon="add-circle" onPress={() => router.push('/new-recording')} />
 
         <MountStatusCard pairing={pairing} online={online} onPress={() => router.push('/devices')} />
+        <CameraSwitch faculty={user} pairing={pairing} online={online} />
 
         {today.items.length > 0 && (
           <View style={{ gap: 10 }}>

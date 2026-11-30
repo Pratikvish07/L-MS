@@ -2,14 +2,15 @@
 // Role dropdown comes from Role Master (`roles`). The role's name/code decides
 // which fields show and what the apps let the user do (see roleAccess).
 import { collection, deleteDoc, doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
-import { Check, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Check, Pencil, Plus, QrCode, Search, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
+import { ClassroomQrModal, ensureClassroomKey } from '../components/ClassroomQr';
 import { PageHead } from '../components/Layout';
 import { ConfirmDialog, Modal } from '../components/Modal';
 import { Pill } from '../components/ui';
-import { confirmedWrite, createManagedAccount, existingAccountUid, firestore } from '../lib/firebase';
+import { confirmedWrite, createManagedAccount, existingAccountUid, firebaseAuth, firestore } from '../lib/firebase';
 import { useStore } from '../lib/store';
 import type { AppUser, UserRole } from '../lib/types';
 
@@ -17,15 +18,16 @@ type Access = UserRole;
 interface RoleRow { id: string; name: string; code: string; status?: string; }
 interface Profile extends AppUser { roleId?: string; roleName?: string; courseId?: string; courseName?: string; }
 
-const ACCESS: Access[] = ['admin', 'faculty', 'mount', 'student'];
-const ROLE_NAME_HINT = 'Its name or code must contain admin, faculty/instructor/teacher/staff, mount/tripod, or student.';
-const ACCESS_LABEL: Record<Access, string> = { admin: 'Admin', faculty: 'Instructor', mount: 'Mount phone', student: 'Student' };
+const ACCESS: Access[] = ['admin', 'webmaster', 'faculty', 'mount', 'student'];
+const ROLE_NAME_HINT = 'Its name or code must contain webmaster, admin, faculty/instructor/teacher/staff, mount/tripod, or student.';
+const ACCESS_LABEL: Record<Access, string> = { admin: 'Admin', webmaster: 'Webmaster', faculty: 'Instructor', mount: 'Mount phone', student: 'Student' };
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 const now = () => new Date().toISOString();
 
 /** What a Role Master role can do, from words in its name or code. */
 export function roleAccess(role: Pick<RoleRow, 'name' | 'code'>): Access | null {
   const text = `${role.name} ${role.code}`.toLowerCase();
+  if (text.includes('webmaster')) return 'webmaster';
   if (text.includes('admin')) return 'admin';
   if (text.includes('mount') || text.includes('tripod')) return 'mount';
   if (text.includes('stud')) return 'student';
@@ -57,6 +59,7 @@ export function UsersPage({ only, initialFilter = '' }: { only?: Access; initial
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [mountQr, setMountQr] = useState<MountQr | null>(null);
 
   useEffect(() => onSnapshot(collection(firestore, 'roles'), (snapshot) => setRoles(snapshot.docs.map((item) => ({ ...item.data(), id: item.id }) as RoleRow).sort((a, b) => String(a.name).localeCompare(String(b.name)))), (cause) => setError(cause.message)), []);
 
@@ -73,7 +76,9 @@ export function UsersPage({ only, initialFilter = '' }: { only?: Access; initial
     setBusy(true); setError('');
     try {
       await deleteDoc(doc(firestore, 'users', removing.uid));
-      if (removing.role === 'admin') await deleteDoc(doc(firestore, 'admins', removing.uid));
+      if (removing.role === 'admin' || removing.role === 'webmaster') await deleteDoc(doc(firestore, 'admins', removing.uid));
+      // The classroom QR must not keep pointing at a deleted classroom phone.
+      if (removing.role === 'mount' && removing.classroomId) await setDoc(doc(firestore, 'classrooms', removing.classroomId), { mountId: '', mountName: '' }, { merge: true }).catch(() => undefined);
       setNotice(`${removing.displayName}'s profile was deleted, so they can no longer use the apps. Their Firebase login still exists: remove it under Firebase console → Authentication if needed.`);
       setRemoving(null);
     } catch (cause) { setError(message(cause)); } finally { setBusy(false); }
@@ -112,6 +117,10 @@ export function UsersPage({ only, initialFilter = '' }: { only?: Access; initial
                 <td>{user.active ? <Pill tone="green">Active</Pill> : user.approvalStatus === 'pending' ? <Pill tone="amber">Pending approval</Pill> : <Pill tone="gray">Disabled</Pill>}</td>
                 <td><div className="actions">
                   {!user.active && user.approvalStatus === 'pending' && <button className="btn btn-sm" onClick={() => void approve(user)}><Check size={14} /> Approve</button>}
+                  {user.role === 'mount' && user.classroomId && <button className="icon-btn" aria-label={`Recorder QR for ${user.displayName}`} title="Faculty connect QR for this classroom phone" onClick={() => {
+                    const room = classrooms.find((item) => item.id === user.classroomId);
+                    setMountQr({ classroomId: user.classroomId ?? '', roomNo: room?.roomNo ?? user.classroomName ?? '', mountId: user.uid, mountName: user.displayName, mountEmail: user.email });
+                  }}><QrCode size={14} /></button>}
                   <button className="icon-btn" aria-label={`Edit ${user.displayName}`} onClick={() => { setError(''); setEditing(user); }}><Pencil size={14} /></button>
                   <button className="icon-btn danger" aria-label={`Delete ${user.displayName}`} onClick={() => setRemoving(user)}><Trash2 size={14} /></button>
                 </div></td>
@@ -121,15 +130,18 @@ export function UsersPage({ only, initialFilter = '' }: { only?: Access; initial
           </tbody>
         </table></div>
       </section>
-      {editing && <UserFormModal user={editing === 'new' ? null : editing} only={only} roles={roles} classrooms={classrooms} onClose={() => setEditing(null)} onSaved={setNotice} />}
+      {editing && <UserFormModal user={editing === 'new' ? null : editing} only={only} roles={roles} classrooms={classrooms} onClose={() => setEditing(null)} onSaved={setNotice} onMountQr={setMountQr} />}
+      {mountQr && <ClassroomQrModal {...mountQr} onClose={() => setMountQr(null)} />}
       {removing && <ConfirmDialog title="Delete user" message={<>Delete <strong>{removing.displayName}</strong> ({removing.email})? They lose access to every app.</>} busy={busy} onConfirm={() => void remove()} onCancel={() => setRemoving(null)} />}
     </>
   );
 }
 
-function UserFormModal({ user, only, roles, classrooms, onClose, onSaved }: {
+type MountQr = { classroomId: string; roomNo: string; mountId: string; mountName: string; mountEmail: string; intro?: string };
+
+function UserFormModal({ user, only, roles, classrooms, onClose, onSaved, onMountQr }: {
   user: Profile | null; only?: Access; roles: RoleRow[];
-  classrooms: { id: string; roomNo: string; active: boolean }[]; onClose: () => void; onSaved: (text: string) => void;
+  classrooms: { id: string; roomNo: string; active: boolean }[]; onClose: () => void; onSaved: (text: string) => void; onMountQr: (qr: MountQr) => void;
 }) {
   // Students are created from Courses → batch, so User Manager only offers employee/faculty roles.
   const editingStudent = user?.role === 'student';
@@ -162,7 +174,7 @@ function UserFormModal({ user, only, roles, classrooms, onClose, onSaved }: {
     }
 
     if (!role || !access) { setError(role ? `The role “${role.name}” is not recognised. ${ROLE_NAME_HINT}` : 'Choose a role.'); return; }
-    if (user && user.role !== access && user.role === 'admin') { setError('Change admin accounts from Firebase directly.'); return; }
+    if (user && user.role !== access && (user.role === 'admin' || user.role === 'webmaster')) { setError('Change admin accounts from Firebase directly.'); return; }
     if (access === 'mount' && !form.classroomId) { setError('Choose the classroom this mount phone is locked to.'); return; }
     if (!user && form.password && form.password.length < 6) { setError('Password must be at least 6 characters.'); return; }
 
@@ -193,8 +205,16 @@ function UserFormModal({ user, only, roles, classrooms, onClose, onSaved }: {
         ...(user ? {} : { createdAt: now() }), updatedAt: now(),
       };
       await confirmedWrite(setDoc(doc(firestore, 'users', uid), fields, { merge: true }));
-      if (access === 'admin') await confirmedWrite(setDoc(doc(firestore, 'admins', uid), { email, displayName: fields.displayName, role: 'admin', isActive: form.active }, { merge: true }));
-      if (access === 'mount' && room) await confirmedWrite(setDoc(doc(firestore, 'classrooms', room.id), { mountId: uid, mountName: fields.displayName }, { merge: true }));
+      if (access === 'admin' || access === 'webmaster') await confirmedWrite(setDoc(doc(firestore, 'admins', uid), { email, displayName: fields.displayName, role: access, isActive: form.active }, { merge: true }));
+      if (access === 'mount' && room) {
+        // Moved to another room: the old room's QR must stop connecting to this phone.
+        if (user?.classroomId && user.classroomId !== room.id) await setDoc(doc(firestore, 'classrooms', user.classroomId), { mountId: '', mountName: '' }, { merge: true }).catch(() => undefined);
+        await confirmedWrite(setDoc(doc(firestore, 'classrooms', room.id), { mountId: uid, mountName: fields.displayName }, { merge: true }));
+        // Every mount phone gets its classroom's faculty QR automatically; show it straight away.
+        const created = await ensureClassroomKey(room.id, firebaseAuth.currentUser?.uid ?? '').catch(() => false);
+        onMountQr({ classroomId: room.id, roomNo: room.roomNo, mountId: uid, mountName: fields.displayName, mountEmail: email,
+          intro: `${created ? 'Recorder QR created' : 'Recorder QR'} for Room ${room.roomNo}. Print it or download it and stick it at hand height in the room: faculty scan it to control this classroom phone.` });
+      }
       onSaved(user ? `${fields.displayName} updated.` : generated ? `${fields.displayName} can sign in with ${email} / ${generated}. Share the password now; it is not shown again.` : `${fields.displayName} can sign in with ${email} and the password you set.`);
       onClose();
     } catch (cause) {

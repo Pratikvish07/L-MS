@@ -1,7 +1,6 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { browserLocalPersistence, createUserWithEmailAndPassword, getAuth, setPersistence, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
-import { getFunctions } from 'firebase/functions';
 import { getStorage } from 'firebase/storage';
 
 const firebaseApp = getApps().length ? getApp() : initializeApp({
@@ -21,8 +20,6 @@ export const firebaseAuth = getAuth(firebaseApp);
 void setPersistence(firebaseAuth, browserLocalPersistence);
 export const firestore = getFirestore(firebaseApp);
 export const firebaseStorage = getStorage(firebaseApp);
-/** Must match setGlobalOptions({ region }) in functions/index.js. */
-export const firebaseFunctions = getFunctions(firebaseApp, 'asia-south1');
 export const isFirebaseConfigured = Boolean(import.meta.env.VITE_FIREBASE_API_KEY && import.meta.env.VITE_FIREBASE_PROJECT_ID);
 export async function createManagedAccount(email: string, password: string) {
   const credential = await createUserWithEmailAndPassword(accountAuth, email.trim().toLowerCase(), password);

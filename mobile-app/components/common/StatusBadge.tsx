@@ -10,6 +10,7 @@ const STATUS: Record<RecordingStatus, { label: string; fg: string; bg: string }>
   uploading: { label: 'Uploading', fg: colors.blue, bg: colors.blueSoft },
   uploaded: { label: 'Uploaded', fg: colors.green, bg: colors.greenSoft },
   published: { label: 'Published', fg: colors.green, bg: colors.greenSoft },
+  archived: { label: 'Archived', fg: colors.textMuted, bg: '#F3F4F6' },
   failed: { label: 'Failed', fg: colors.red, bg: colors.redSoft },
 };
 

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { PageHead } from '../components/Layout';
 import { formatDate, formatDuration } from '../lib/format';
-import { deleteApiVideo, getApiVideos, updateApiVideo, type ApiVideo } from '../lib/video-api';
+import { getApiVideos, removeApiVideo, updateApiVideo, type ApiVideo } from '../lib/video-api';
 
 const PAGE_SIZE = 10;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -54,11 +54,11 @@ export function RecordingsPage() {
   const rows = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   const remove = async (video: ApiVideo) => {
-    if (!window.confirm(`Delete "${video.title}" permanently?`)) return;
+    if (!window.confirm(`Remove "${video.title}" (ID ${video.id}) from the admin?`)) return;
     setBusy(true);
     setError('');
     try {
-      await deleteApiVideo(video.slug ?? '');
+      await removeApiVideo(video);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Video delete failed.');
@@ -128,7 +128,7 @@ export function RecordingsPage() {
                 ) : rows.map((video) => (
                   <tr key={video.id}>
                     <td><div className="thumb">{video.thumbnail_url ? <img src={video.thumbnail_url} alt="" /> : <Film size={18} aria-hidden />}</div></td>
-                    <td className="cell-title">{video.title || 'Untitled video'}</td>
+                    <td><span className="cell-title">{video.title || 'Untitled video'}</span><div className="cell-sub">ID {video.id} · uploaded {video.created_at ? formatDate(video.created_at) : "—"}</div></td>
                     <td title={video.file_name || video.video_path}>{video.file_name || video.video_path || '—'}</td>
                     <td>{formatDate(video.created_at || '')}</td>
                     <td>{displayDuration(video.duration)}</td>
@@ -138,7 +138,7 @@ export function RecordingsPage() {
                       <div className="actions">
                         <button className="icon-btn" aria-label={`Play ${video.title}`} title="Play video" onClick={() => setPlaying(video)} disabled={!video.video_url}><Play size={15} /></button>
                         <button className="icon-btn" aria-label={`Update ${video.title}`} title="Update video" onClick={() => { setEditing(video); setEditTitle(video.title); setEditFile(null); }}><Pencil size={15} /></button>
-                        <button className="icon-btn danger" aria-label={`Delete ${video.title}`} title="Delete video" onClick={() => void remove(video)} disabled={busy}><Trash2 size={15} /></button>
+                        <button className="icon-btn danger" aria-label={`Remove ${video.title}`} title="Remove video from admin" onClick={() => void remove(video)} disabled={busy}><Trash2 size={15} /></button>
                       </div>
                     </td>
                   </tr>

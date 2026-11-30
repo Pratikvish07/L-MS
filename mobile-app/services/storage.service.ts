@@ -1,6 +1,7 @@
 import { File } from 'expo-file-system';
 import type { LocalRecording } from '@/types/recording.types';
-import { persistCompressedVideo, updateLocalRecording } from './local-recordings.service';
+import { listLocalRecordings, persistCompressedVideo, updateLocalRecording } from './local-recordings.service';
+import { getVideosFromApi, type ApiVideo } from './video-upload.service';
 import { markFailed, markPending, markUploaded, markUploading, setUploadProgress } from './recording.service';
 import { cancelVideoUpload, uploadVideoToApi, VideoUploadCancelledError } from './video-upload.service';
 import { compressVideo } from './video-compress';
@@ -24,12 +25,43 @@ let cancelled = false;
 export function cancelActiveUpload() { cancelled = true; cancelVideoUpload(); }
 export function describeUploadError(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
+// Lectures being uploaded right now: a second start for the same lecture is refused,
+// so one lecture can never be sent to the video server twice at the same time.
+const inFlight = new Set<string>();
+
+/** Resume durable local uploads after app launch, foregrounding, or a network outage. */
+export async function retryPendingUploads() {
+  const entries = await listLocalRecordings();
+  for (const entry of entries) {
+    if (entry.uploaded || inFlight.has(entry.sessionId)) continue;
+    const file = new File(entry.videoUri);
+    if (!file.exists || (file.size ?? 0) <= 0) continue;
+    void uploadRecording(entry).catch(() => undefined);
+  }
+}
+
+/** The video server already has this lecture (an earlier upload finished but its Firestore save was lost). */
+async function findUploadedCopy(sessionId: string) {
+  const videos = await getVideosFromApi().catch(() => [] as ApiVideo[]);
+  return videos.find((video) => String(video.title ?? '').endsWith(` - ${sessionId}`) && (video.video_url || video.video_path));
+}
+
 export async function uploadRecording(entry: LocalRecording, callbacks: UploadCallbacks = {}) {
   const sessionId = entry.sessionId;
+  if (inFlight.has(sessionId)) throw new Error('This lecture is already uploading.');
+  inFlight.add(sessionId);
   cancelled = false;
   try {
+    const existing = await findUploadedCopy(sessionId);
+    if (existing) {
+      // Do not upload a duplicate: just record the copy that is already on the server.
+      await markUploaded(sessionId, { partFileIds: [String(existing.video_url ?? existing.video_path)], videoApiId: String(existing.id), thumbnailFileId: '', fileSizeBytes: Number(existing.file_size ?? 0) || entry.fileSizeBytes, mimeType: existing.mime_type ?? 'video/mp4' });
+      await updateLocalRecording(sessionId, { uploaded: true, lastError: undefined });
+      callbacks.onStep?.('done');
+      return;
+    }
     const original = new File(entry.videoUri);
-    if (!original.exists || (original.size ?? 0) <= 0) throw new Error('The recording file is missing on this phone.');
+    if (!original.exists || (original.size ?? 0) <= 0) throw new Error('Video file unavailable. The recorded video is no longer on this phone.');
     await markUploading(sessionId).catch(() => undefined);
     let uploadUri = entry.compressedUri;
     let uploadSize = entry.compressedSizeBytes ?? 0;
@@ -43,7 +75,7 @@ export async function uploadRecording(entry: LocalRecording, callbacks: UploadCa
     }
     const file = new File(uploadUri);
     const total = file.size || uploadSize;
-    if (!file.exists || total <= 0) throw new Error('The compressed recording file is missing on this phone.');
+    if (!file.exists || total <= 0) throw new Error('Video file unavailable. The compressed video is no longer on this phone.');
     if (total > 100 * 1024 * 1024) throw new Error('The compressed video is still over 100 MB. Lower its bitrate or split the recording before retrying.');
     callbacks.onStep?.('uploading');
     let lastProgressWriteAt = 0;
@@ -65,15 +97,20 @@ export async function uploadRecording(entry: LocalRecording, callbacks: UploadCa
       } },
     );
     callbacks.onStep?.('saving');
+    // The video is on the server now; never mark it failed because this Firestore save failed.
+    // If the save is lost, the next attempt finds the server copy instead of uploading again.
     await markUploaded(sessionId, { partFileIds: [uploadResult.path], videoApiId: uploadResult.id, thumbnailFileId: '', fileSizeBytes: uploadResult.size || total, mimeType: uploadResult.mimeType }).catch(() => undefined);
     await updateLocalRecording(sessionId, { uploaded: true, lastError: undefined });
     callbacks.onStep?.('done');
   } catch (error) {
     if (cancelled || error instanceof VideoUploadCancelledError) { await markPending(sessionId).catch(() => undefined); throw new UploadCancelledError(); }
-    const message = describeUploadError(error);
+    const raw = describeUploadError(error);
+    const message = /connect|network|timeout|failed to fetch/i.test(raw) ? `Upload network error: ${raw}` : raw;
     await updateLocalRecording(sessionId, { lastError: message }).catch(() => undefined);
     await markFailed(sessionId, message).catch(() => undefined);
     throw new Error(message);
+  } finally {
+    inFlight.delete(sessionId);
   }
 }
 

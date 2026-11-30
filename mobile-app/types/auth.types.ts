@@ -13,6 +13,8 @@ export interface AppUser {
   active: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   facultyId?: string;
+  /** Role Master role assigned in User Manager. Faculty need it (plus facultyId) to connect recorders. */
+  roleId?: string;
   subject?: string;
   courseId?: string;
   courseName?: string;

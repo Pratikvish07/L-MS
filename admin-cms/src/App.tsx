@@ -24,6 +24,8 @@ import { AdminModulePage } from './pages/AdminModule';
 import { AdminModulesIndexPage } from './pages/AdminModulesIndex';
 import { BatchPage, CoursePage, CoursesPage } from './pages/Courses';
 import { MediaManagerPage } from './pages/MediaManager';
+import { SystemHealthPage } from './pages/SystemHealth';
+import { AuditLogPage } from './pages/AuditLog';
 
 function CourseRedirect() {
   const { id } = useParams<{ id: string }>();
@@ -33,6 +35,22 @@ function CourseRedirect() {
 function Gate() {
   const { status } = useAuth();
   if (status === 'loading') return <Spinner />;
+  if (status === 'webmaster') {
+    return (
+      <StoreProvider scope="webmaster">
+        <Routes>
+          <Route element={<Layout />}>
+            <Route index element={<Navigate to="/system" replace />} />
+            <Route path="system" element={<SystemHealthPage />} />
+            <Route path="live" element={<LiveUploadsPage />} />
+            <Route path="audit" element={<AuditLogPage />} />
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/system" replace />} />
+          </Route>
+        </Routes>
+      </StoreProvider>
+    );
+  }
   if (status !== 'admin') return <LoginPage />;
 
   return (
@@ -55,6 +73,8 @@ function Gate() {
           <Route path="modules/users" element={<Navigate to="/users" replace />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="system" element={<SystemHealthPage />} />
+          <Route path="audit" element={<AuditLogPage />} />
           <Route path="modules" element={<AdminModulesIndexPage />} />
           <Route path="modules/:moduleId" element={<AdminModulePage />} />
           <Route path="courses" element={<CoursesPage />} />

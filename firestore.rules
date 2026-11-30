@@ -9,12 +9,36 @@ service cloud.firestore {
         && get(adminPath()).data.role == 'admin'
         && get(adminPath()).data.isActive == true;
     }
+    // Webmaster (SRS 3.4): technical super-administrator. Sees system health, devices, settings and the
+    // audit log; cannot manage people, enrolments or publishing, and the CMS gives it no lecture playback.
+    function isWebmaster() {
+      return signedIn() && exists(adminPath())
+        && get(adminPath()).data.role == 'webmaster'
+        && get(adminPath()).data.isActive == true;
+    }
     function isActive() {
-      return signedIn() && (isAdmin() || (exists(userPath()) && get(userPath()).data.active != false));
+      return signedIn() && (isAdmin() || isWebmaster() || (exists(userPath()) && get(userPath()).data.active != false));
     }
     function isStudent() { return isActive() && exists(userPath()) && get(userPath()).data.role == 'student'; }
     // Faculty and mount phones: the only roles that pair devices and write recordings.
     function isStaff() { return isActive() && exists(userPath()) && get(userPath()).data.role in ['faculty', 'mount']; }
+    function isRole(role) { return isActive() && exists(userPath()) && get(userPath()).data.role == role; }
+    // Registered faculty: a faculty account the admin created in User Manager with a Role Master role
+    // (roleId pointing to an existing, non-inactive role) and an Instructor ID. Only they can take
+    // control of a classroom phone, by the classroom QR or the phone's own code.
+    function rolePath(roleId) { return /databases/$(database)/documents/roles/$(roleId); }
+    function isRegisteredFaculty() {
+      return isRole('faculty')
+        && get(userPath()).data.get('facultyId', '') != ''
+        && get(userPath()).data.get('roleId', '') != ''
+        && exists(rolePath(get(userPath()).data.roleId))
+        && !(get(rolePath(get(userPath()).data.roleId)).data.get('status', 'active') in ['inactive', 'archived']);
+    }
+    // settings/lms.autoPublish (Admin CMS → Settings). Missing document = publish automatically.
+    function autoPublish() {
+      return !exists(/databases/$(database)/documents/settings/lms)
+        || get(/databases/$(database)/documents/settings/lms).data.get('autoPublish', true) != false;
+    }
     function enrollmentPath(courseId) { return /databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId); }
     // A student sees a lecture only if it is published and they are enrolled in that course AND batch.
     function studentOwnsRecording() {
@@ -38,7 +62,7 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if signedIn() && (uid == request.auth.uid || isAdmin());
       allow create: if isAdmin() || (signedIn() && uid == request.auth.uid && pendingStudent(uid));
-      allow update: if isAdmin() || (signedIn() && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'phone', 'lastActiveAt']));
+      allow update: if isAdmin() || (signedIn() && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'phone', 'lastActiveAt', 'expoPushTokens']));
       allow delete: if isAdmin();
     }
 
@@ -48,7 +72,8 @@ service cloud.firestore {
     match /classrooms/{id} { allow read: if isActive(); allow write: if isAdmin(); }
     match /batches/{id} { allow read: if isActive(); allow write: if isAdmin(); }
     match /roles/{id} { allow read: if isActive(); allow write: if isAdmin(); }
-    match /chapters/{id} { allow read: if isActive(); allow write: if isActive(); }
+    // Chapters/topics: faculty add them from the mobile app, admins from the CMS. Not students.
+    match /chapters/{id} { allow read: if isActive(); allow write: if isAdmin() || isRole('faculty'); }
     match /courses/{id} { allow read: if isAdmin() || resource.data.status == 'published' || resource.data.status == 'active'; allow write: if isAdmin(); }
     match /quizzes/{id} { allow read: if isActive(); allow write: if isAdmin(); }
     // Tests and assignments per subject. MCQs hold the correct answers, so students cannot read them directly.
@@ -90,13 +115,172 @@ service cloud.firestore {
     match /coupons/{code} { allow read: if isActive(); allow write: if isAdmin(); }
     // Purchase ID counters (counters/purchase-<year>).
     match /counters/{id} { allow read, write: if isAdmin(); }
-    match /notifications/{id} { allow read: if isActive(); allow write: if isAdmin(); }
+    // Notifications: audience 'user' (userUid), 'batch' (courseId + batchId), 'admins', or older free-text
+    // announcements from Admin -> Notifications, which every active user may read. Recipients may only mark them read.
+    function audience() { return resource.data.get('audience', ''); }
+    match /notifications/{id} {
+      allow read: if isAdmin() || (isWebmaster() && audience() == 'admins')
+        || (signedIn() && resource.data.get('userUid', '') == request.auth.uid)
+        || (audience() == 'batch' && isActive() && (isStaff()
+            || (exists(enrollmentPath(resource.data.courseId)) && get(enrollmentPath(resource.data.courseId)).data.batchId == resource.data.batchId)))
+        || (!(audience() in ['admins', 'user', 'batch']) && isActive());
+      allow update: if isAdmin() || (signedIn() && resource.data.get('userUid', '') == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']));
+      allow create: if isAdmin() || appNotification() || webmasterAlert();
+      allow delete: if isAdmin();
+    }
+    // Notifications written by the apps in the same batch as the lecture change (replaces the
+    // onRecordingChanged Cloud Function). Checked against the lecture as it is after the write.
+    function notificationShape() {
+      return request.resource.data.keys().hasOnly(['audience', 'userUid', 'courseId', 'batchId', 'recordingId', 'deviceId', 'kind', 'title', 'message', 'status', 'read', 'createdAt', 'createdBy'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.status == 'published' && request.resource.data.read == false
+        && request.resource.data.title is string && request.resource.data.title.size() <= 80
+        && request.resource.data.message is string && request.resource.data.message.size() <= 400
+        && request.resource.data.createdAt is string;
+    }
+    function lectureAfter() { return getAfter(/databases/$(database)/documents/recordings/$(request.resource.data.recordingId)).data; }
+    function appNotification() {
+      return isStaff() && notificationShape()
+        && request.resource.data.recordingId is string
+        && existsAfter(/databases/$(database)/documents/recordings/$(request.resource.data.recordingId))
+        // Only the lecture's teacher or its classroom phone.
+        && (lectureAfter().facultyUid == request.auth.uid || lectureAfter().get('mountUid', '') == request.auth.uid)
+        && (
+          (request.resource.data.kind == 'uploaded' && lectureAfter().status == 'uploaded'
+            && request.resource.data.audience == 'user' && request.resource.data.userUid == lectureAfter().facultyUid)
+          || (request.resource.data.kind == 'ready_for_review' && lectureAfter().status == 'uploaded'
+            && lectureAfter().publicationStatus != 'published' && request.resource.data.audience == 'admins')
+          || (request.resource.data.kind == 'failed' && lectureAfter().status == 'failed'
+            && ((request.resource.data.audience == 'user' && request.resource.data.userUid == lectureAfter().facultyUid)
+              || request.resource.data.audience == 'admins'))
+          || (request.resource.data.kind == 'published' && lectureAfter().publicationStatus == 'published'
+            && request.resource.data.audience == 'batch'
+            && request.resource.data.courseId == lectureAfter().courseId && request.resource.data.batchId == lectureAfter().batchId)
+        );
+    }
+    // The webmaster's portal raises overdue-upload / offline-phone alerts for administrators only.
+    function webmasterAlert() {
+      return isWebmaster() && notificationShape() && request.resource.data.audience == 'admins'
+        && request.resource.data.kind in ['upload_overdue', 'device_offline', 'device_lost'];
+    }
     match /websiteContent/{id} { allow read: if isAdmin() || resource.data.status == 'published'; allow write: if isAdmin(); }
-    match /pairingCodes/{id} { allow read, write: if isAdmin() || isStaff(); }
-    match /pairings/{id} { allow read, write: if isAdmin() || isStaff(); }
+    // A mount phone creates its own codes; a faculty member claims one by marking it used.
+    match /pairingCodes/{id} {
+      allow read: if isAdmin() || isStaff();
+      allow create: if isAdmin() || (isRole('mount') && request.resource.data.mountUid == request.auth.uid);
+      allow update: if isAdmin() || (isRegisteredFaculty() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'claimedBy'])
+        && request.resource.data.claimedBy == request.auth.uid);
+      allow delete: if isAdmin() || (isRole('mount') && resource.data.mountUid == request.auth.uid);
+    }
+    // pairings/{mountUid}. FR-TEA-011 / BR-004: only the mount itself, the faculty controlling it,
+    // or a faculty member holding that mount's control code may write.
+    function claimsWithCode(mountUid) {
+      return isRegisteredFaculty() && request.resource.data.facultyUid == request.auth.uid
+        && request.resource.data.mountUid == mountUid
+        && exists(/databases/$(database)/documents/pairingCodes/$(request.resource.data.code))
+        && get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.code)).data.mountUid == mountUid
+        && get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.code)).data.used == false
+        && get(/databases/$(database)/documents/pairingCodes/$(request.resource.data.code)).data.expiresAt > request.time.toMillis();
+    }
+    // Printed classroom QR (for phones mounted out of reach). classroomKeys/{classroomId} holds the
+    // secret printed in that room's QR; only admins can read it. A registered faculty member proves
+    // they scanned it by writing qrClaims/{their uid} with the key, in the same batch as the pairing.
+    match /classroomKeys/{classroomId} { allow read, write: if isAdmin(); }
+    function classroomPath(classroomId) { return /databases/$(database)/documents/classrooms/$(classroomId); }
+    function validQrClaim() {
+      return isRegisteredFaculty()
+        && request.resource.data.keys().hasOnly(['classroomId', 'mountUid', 'key', 'at'])
+        && request.resource.data.at == request.time
+        && exists(/databases/$(database)/documents/classroomKeys/$(request.resource.data.classroomId))
+        && get(/databases/$(database)/documents/classroomKeys/$(request.resource.data.classroomId)).data.key == request.resource.data.key
+        && exists(classroomPath(request.resource.data.classroomId))
+        && get(classroomPath(request.resource.data.classroomId)).data.get('active', true) != false
+        && get(classroomPath(request.resource.data.classroomId)).data.get('mountId', '') == request.resource.data.mountUid;
+    }
+    match /qrClaims/{facultyUid} {
+      allow read: if isAdmin();
+      allow create, update: if facultyUid == request.auth.uid && validQrClaim();
+      allow delete: if false;
+    }
+    function claimsWithClassroomQr(mountUid) {
+      return isRegisteredFaculty() && request.resource.data.facultyUid == request.auth.uid
+        && request.resource.data.mountUid == mountUid
+        && getAfter(/databases/$(database)/documents/qrClaims/$(request.auth.uid)).data.mountUid == mountUid
+        && getAfter(/databases/$(database)/documents/qrClaims/$(request.auth.uid)).data.at == request.time;
+    }
+    match /pairings/{mountUid} {
+      allow read: if isAdmin() || isWebmaster() || isStaff();
+      allow create: if isAdmin() || claimsWithCode(mountUid) || claimsWithClassroomQr(mountUid);
+      allow update: if isAdmin() || claimsWithCode(mountUid) || claimsWithClassroomQr(mountUid)
+        || (isRole('mount') && mountUid == request.auth.uid && request.resource.data.facultyUid == resource.data.facultyUid)
+        || (isRole('faculty') && resource.data.facultyUid == request.auth.uid && request.resource.data.facultyUid == request.auth.uid);
+      allow delete: if isAdmin() || (isRole('mount') && mountUid == request.auth.uid)
+        || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
+    }
+    // Device registry (SRS 4.4): each classroom phone reports its own health.
+    // Device registry (SRS 4.4). The classroom phone writes only its own health fields; the wake
+    // ping (wakeRequested*) and the offline-alert marker are reserved for administrators/webmaster.
+    function mountDeviceKeys() {
+      return ['mountUid', 'deviceName', 'accountEmail', 'platform', 'osVersion', 'appVersion', 'classroomId', 'classroomName',
+        'state', 'sessionId', 'controlledBy', 'freeBytes', 'storageStatus', 'micPermission', 'usbMic', 'usbMicName',
+        'pendingUploads', 'failedUploads', 'lastError', 'lastErrorAt', 'bootedAt', 'lastHeartbeat', 'wakeAckFor', 'wakeAckAt'];
+    }
+    function validMountDevice(mountUid) {
+      return request.resource.data.mountUid == mountUid
+        && request.resource.data.lastHeartbeat is int
+        && request.resource.data.state is string
+        && request.resource.data.freeBytes is number;
+    }
+    match /devices/{mountUid} {
+      allow read: if isAdmin() || isWebmaster() || isStaff();
+      allow create: if isAdmin()
+        || (isRole('mount') && mountUid == request.auth.uid && request.resource.data.keys().hasOnly(mountDeviceKeys()) && validMountDevice(mountUid));
+      allow update: if isAdmin()
+        || (isRole('mount') && mountUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(mountDeviceKeys()) && validMountDevice(mountUid))
+        || (isWebmaster() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wakeRequestedAt', 'wakeRequestedBy', 'offlineNotifiedAt'])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['wakeRequestedBy']) || request.resource.data.wakeRequestedBy == request.auth.uid));
+      allow delete: if isAdmin();
+    }
+    // Institution settings (publication policy, storage and upload thresholds).
+    // settings/alerts holds alert emails and phone numbers: administrators and the webmaster only.
+    match /settings/{id} {
+      allow read: if isAdmin() || isWebmaster() || (id != 'alerts' && isActive());
+      allow write: if isAdmin() || isWebmaster();
+    }
+    // Failed-login counters, written only by the reportFailedLogin Cloud Function.
+    match /loginFailures/{id} { allow read: if isAdmin() || isWebmaster(); allow write: if false; }
+    // Append-only audit trail (SRS 6.6): entries are written as yourself, stamped with server time,
+    // and can never be changed or deleted, not even by admins.
+    match /auditLogs/{id} {
+      allow read: if isAdmin() || isWebmaster();
+      allow create: if signedIn() && request.resource.data.actorUid == request.auth.uid && request.resource.data.at == request.time;
+      allow update, delete: if false;
+    }
+    // Lectures. NFR-SEC-004: enforced here, not only in the apps.
+    // - Faculty create and edit only their own lectures and cannot publish by hand.
+    // - The uploader (mount phone, or faculty recording on their own phone) may publish only in the
+    //   same write that records the verified upload, and only when the policy is auto-publish.
+    // - Ownership fields never change except by an admin.
+    function publicationUnchanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['publicationStatus', 'publishedAt']);
+    }
+    function autoPublishOnUpload() {
+      return request.resource.data.status == 'uploaded' && (request.resource.data.publicationStatus != 'published' || autoPublish());
+    }
     match /recordings/{id} {
       allow read: if isActive() && (!isStudent() || studentOwnsRecording());
-      allow write: if isActive() && !isStudent();
+      allow create: if isAdmin() || (isRole('faculty') && request.resource.data.facultyUid == request.auth.uid
+        && request.resource.data.publicationStatus == 'unpublished');
+      allow update: if isAdmin() || (
+        request.resource.data.facultyUid == resource.data.facultyUid
+        && request.resource.data.get('mountUid', '') == resource.data.get('mountUid', '')
+        && (publicationUnchanged() || autoPublishOnUpload())
+        && ((isRole('faculty') && resource.data.facultyUid == request.auth.uid)
+          || (isRole('mount') && resource.data.get('mountUid', '') == request.auth.uid))
+      ) || (isWebmaster() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uploadOverdueNotifiedAt']));
+      allow delete: if isAdmin() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid && resource.data.status == 'ready');
     }
 
     // Admin edits to videos that have no recordings/{id} row yet (admin-cms firebase-data.ts).
@@ -106,7 +290,7 @@ service cloud.firestore {
       allow create, update: if isStudent() && request.resource.data.studentUid == request.auth.uid && id == request.auth.uid + '_' + request.resource.data.recordingId;
       allow delete: if isAdmin();
     }
-    match /recordingEdits/{id} { allow read, write: if isAdmin(); }
+    match /recordingEdits/{id} { allow read: if isAdmin() || isWebmaster(); allow write: if isAdmin(); }
     match /mediaAssets/{id} { allow read, write: if isAdmin(); }
 
     match /adminModules/{moduleId}/items/{itemId} {

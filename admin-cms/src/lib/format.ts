@@ -45,6 +45,7 @@ export const STATUS_LABEL: Record<RecordingStatus, string> = {
   uploading: 'Uploading',
   uploaded: 'Uploaded',
   published: 'Published',
+  archived: 'Archived',
   failed: 'Failed',
 };
 

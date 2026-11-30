@@ -31,7 +31,7 @@ export function useControlCode(mount: AppUser, deviceName: string, enabled: bool
       // phone shows an error with Retry instead of an endless spinner.
       const created = await Promise.race([
         createPairingCodeForMount(mountRef.current, deviceName),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Could not reach Firebase to create a code. Check this phone’s internet connection, then tap Retry.')), 15_000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase did not answer, so no code could be created. Usually this means the project’s free daily limit (Spark plan) is used up: check Firebase console → Firestore → Usage. The limit resets at 1:30 PM IST. Otherwise check this device’s internet connection. Then tap Retry.')), 15_000)),
       ]);
       codeRef.current = created.code;
       setCode(created.code);
@@ -76,6 +76,7 @@ export function useControlCode(mount: AppUser, deviceName: string, enabled: bool
 /** Turns a failed code write into an actionable message (permission errors explain what to fix). */
 function explainCodeError(e: unknown, mount: AppUser) {
   const code = (e as { code?: string }).code ?? '';
+  if (code === 'resource-exhausted') return 'The project has used up Firebase’s free daily limit (Spark plan), so it cannot save a code. It resets at 1:30 PM IST; tap Retry after that.';
   if (code !== 'permission-denied') return e instanceof Error ? e.message : 'Could not create a control code.';
   if (mount.role !== 'mount') {
     return `Firebase refused the code: ${mount.email} has role "${mount.role}", but only recorder (mount) or instructor accounts can create codes. In Admin → User Manager give it a recorder role (e.g. "Mount-Recorder").`;

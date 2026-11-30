@@ -10,16 +10,16 @@ import { ErrorBanner } from '@/components/common/ErrorBanner';
 import { LoadingView } from '@/components/common/LoadingView';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { CameraSurface } from '@/components/recording/CameraSurface';
-import { ControlCodeCard } from '@/components/recording/ControlCodeCard';
 import { elapsedSeconds, RecordingTimer } from '@/components/recording/RecordingTimer';
 import { recording as recordingSettings } from '@/constants/recording';
 import { colors, radius } from '@/constants/theme';
 import { useMount, type CommandHandler, type CommandResult } from '@/context/MountContext';
 import { useCurrentUser } from '@/hooks/useAuth';
-import { useControlCode } from '@/hooks/useControlCode';
 import { useScreenAwake } from '@/hooks/useScreenAwake';
 import { availableBytes, persistRecording, persistThumbnail } from '@/services/local-recordings.service';
-import { markRecordingAborted, markRecordingStarted, markSavedLocally, subscribeToRecording } from '@/services/recording.service';
+import { logRecordingEvent, markRecordingAborted, markRecordingStarted, markSavedLocally, subscribeToRecording } from '@/services/recording.service';
+import { getLmsSettings, subscribeRecordingCamera } from '@/services/settings.service';
+import { usbMicStatus } from '@/modules/usb-audio';
 import type { ActiveSession } from '@/types/pairing.types';
 import { estimateRecordingMinutes, formatBytes } from '@/utils/file-size';
 
@@ -28,8 +28,6 @@ type Phase = 'preview' | 'recording' | 'saving';
 
 const IS_WEB = Platform.OS === 'web';
 
-/** Refuse to start below this, so a lecture cannot fill the disk mid-recording. */
-const MIN_FREE_BYTES = 1024 * 1024 * 1024;
 
 function RoundButton({
   icon,
@@ -75,20 +73,32 @@ export default function CameraPreviewScreen() {
   const insets = useSafeAreaInsets();
   const user = useCurrentUser();
   const { autoStart, sessionId: sessionParam } = useLocalSearchParams<{ autoStart?: string; sessionId?: string }>();
-  const { pairing, connected, deviceName, setLocalState, registerCommandHandler, releaseSession } = useMount();
+  const { pairing, connected, deviceName, setLocalState, setCamera, registerCommandHandler, releaseSession } = useMount();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [micPermission, requestMicPermission] = useMicrophonePermissions();
 
   const cameraRef = useRef<CameraSurface>(null);
   const [cameraReady, setCameraReady] = useState(false);
-  const [facing, setFacing] = useState<CameraType>('back');
+  // Camera chosen by the admin (Settings → Recording camera, default front). Flip switches for this
+  // lecture only; the phone returns to the admin's choice when it is not recording.
+  const [adminCamera, setAdminCamera] = useState<CameraType>('front');
+  const [flipped, setFlipped] = useState<CameraType | null>(null);
+  const facing = flipped ?? adminCamera;
+  useEffect(() => { setCamera(facing); }, [facing, setCamera]);
+  const busyRef = useRef(false);
+  useEffect(() => subscribeRecordingCamera((camera) => {
+    // Never switch cameras in the middle of a recording; apply on the next idle update.
+    if (busyRef.current) return;
+    setAdminCamera(camera);
+    setFlipped(null);
+  }), []);
   const [torch, setTorch] = useState(false);
   const [phase, setPhase] = useState<Phase>('preview');
+  useEffect(() => { busyRef.current = phase === 'recording' || phase === 'saving'; }, [phase]);
   // Rotating code so another faculty member can take control between lectures.
   // Faculty records directly on this screen; control-code rotation belongs
   // only to the dedicated mount device.
   const isMount = user.role === 'mount';
-  const control = useControlCode(user, deviceName, isMount && phase === 'preview' && !!pairing, pairing?.code);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [pausedMs, setPausedMs] = useState(0);
   const [pausedSince, setPausedSince] = useState<number | null>(null);
@@ -156,6 +166,7 @@ export default function CameraPreviewScreen() {
     setPhaseBoth('saving');
     setLocalState('saving', sessionId);
     setTorch(false);
+    logRecordingEvent(sessionId, 'finalizing').catch(() => undefined);
 
     try {
       if (!uri) throw new Error('The camera did not produce a video file.');
@@ -192,8 +203,21 @@ export default function CameraPreviewScreen() {
     if (!cameraReady || !cameraRef.current) return { ok: false, message: 'Camera is not ready yet.' };
     if (!session || (isMount && !pairing)) return { ok: false, message: 'No lecture details received from the instructor phone.' };
     if (!micPermission?.granted) return { ok: false, message: 'Microphone permission is not granted on the mount phone.' };
+    // Refuse to start below the admin's limit (Settings → minimum free storage), so a lecture cannot fill the disk mid-recording.
     const free = availableBytes();
-    if (free < MIN_FREE_BYTES) {
+    const settings = await getLmsSettings();
+    const minFreeBytes = settings.minFreeStorageMb * 1024 * 1024;
+    // SRS 9.2: never claim the collar mic is recording when it is not plugged in.
+    const usbMic = usbMicStatus();
+    if (settings.requireUsbMic && Platform.OS === 'android' && usbMic.status !== 'connected') {
+      return {
+        ok: false,
+        message: usbMic.status === 'missing'
+          ? 'USB collar microphone not detected on the classroom phone. Check the mic and its USB/OTG adapter, then start again.'
+          : 'This classroom phone app cannot check for the USB microphone. Install the latest app build.',
+      };
+    }
+    if (free < minFreeBytes) {
       return { ok: false, message: `Not enough storage on the mount phone (${formatBytes(free)} free).` };
     }
 
@@ -204,7 +228,7 @@ export default function CameraPreviewScreen() {
     setStartedAt(now);
     setPhaseBoth('recording');
     setLocalState('recording', session.sessionId);
-    markRecordingStarted(session.sessionId).catch(() => undefined);
+    markRecordingStarted(session.sessionId, usbMic.status === 'connected' ? `Microphone: ${usbMic.name || 'USB'}` : usbMic.status === 'missing' ? 'Microphone: built-in (no USB mic detected)' : undefined).catch(() => undefined);
 
     cameraRef.current
       .recordAsync()
@@ -279,6 +303,11 @@ export default function CameraPreviewScreen() {
   // Latest implementations behind a stable handler registered with the controller.
   const implRef = useRef<CommandHandler>(async () => ({ ok: false, message: 'Camera not ready.' }));
   implRef.current = async (command) => {
+    if (command.type === 'flip_camera') {
+      if (busyRef.current) return { ok: false, message: 'The camera cannot be switched during a recording. Stop first.' };
+      setFlipped(facing === 'back' ? 'front' : 'back');
+      return { ok: true };
+    }
     if (command.type === 'start') {
       if (command.sessionId !== session?.sessionId) {
         return { ok: false, message: 'That lecture is not the one assigned to this mount phone.' };
@@ -420,7 +449,7 @@ export default function CameraPreviewScreen() {
               <RoundButton
                 icon="camera-reverse-outline"
                 label="Flip"
-                onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))}
+                onPress={() => setFlipped(facing === 'back' ? 'front' : 'back')}
               />
             </View>
             <Text style={styles.hint}>
@@ -436,8 +465,6 @@ export default function CameraPreviewScreen() {
             <Text style={styles.controlledBy}>
               Controlled by <Text style={{ color: colors.white, fontWeight: '700' }}>{pairing.facultyName || 'faculty'}</Text>
             </Text>
-            <ControlCodeCard code={control.code} secondsLeft={control.secondsLeft} compact />
-            {control.error && <ErrorBanner message={control.error} onRetry={control.rotate} />}
           </View>
         )}
 

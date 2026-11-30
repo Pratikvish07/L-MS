@@ -1,8 +1,9 @@
 import { collection, deleteDoc, doc, getDocs, onSnapshot, setDoc, writeBatch } from 'firebase/firestore';
-import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Pencil, Plus, QrCode, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Navigate, useParams } from 'react-router';
 
+import { ClassroomQrModal } from '../components/ClassroomQr';
 import { PageHead } from '../components/Layout';
 import { Modal } from '../components/Modal';
 import { Spinner } from '../components/ui';
@@ -45,6 +46,7 @@ export function AdminModulePage() {
   const [values, setValues] = useState<FormValues>({});
   const [busy, setBusy] = useState(false);
   const [legacyCount, setLegacyCount] = useState(0);
+  const [qrRow, setQrRow] = useState<ModuleRow | null>(null);
   const { users } = useStore();
   const mounts = useMemo(() => users.filter((user) => user.role === 'mount'), [users]);
 
@@ -136,10 +138,11 @@ export function AdminModulePage() {
       <section className="card">
         <div className="toolbar"><div className="search"><Search size={16} aria-hidden /><input className="input" aria-label={`Search ${module.title}`} placeholder={`Search ${module.title.toLowerCase()}`} value={search} onChange={(event) => setSearch(event.target.value)} /></div><span className="cell-sub">{visible.length} records</span></div>
         {loading ? <Spinner /> : <div className="table-wrap"><table><thead><tr>{module.fields.map((field) => <th key={field.key}>{field.label}</th>)}<th>Actions</th></tr></thead><tbody>
-          {visible.map((row) => <tr key={row.id}>{module.fields.map((field) => <td key={field.key} className={field.key === module.fields[0].key ? 'cell-title' : undefined} title={cellText(row, field.key)}>{cellText(row, field.key)}</td>)}<td><div className="actions"><button className="icon-btn" aria-label="Edit record" onClick={() => openEdit(row)}><Pencil size={14} /></button><button className="icon-btn danger" aria-label="Delete record" onClick={() => void remove(row)}><Trash2 size={14} /></button></div></td></tr>)}
+          {visible.map((row) => <tr key={row.id}>{module.fields.map((field) => <td key={field.key} className={field.key === module.fields[0].key ? 'cell-title' : undefined} title={cellText(row, field.key)}>{cellText(row, field.key)}</td>)}<td><div className="actions">{module.id === 'classrooms' && <button className="icon-btn" aria-label="Recorder QR" title="Recorder QR for faculty" onClick={() => setQrRow(row)}><QrCode size={14} /></button>}<button className="icon-btn" aria-label="Edit record" onClick={() => openEdit(row)}><Pencil size={14} /></button><button className="icon-btn danger" aria-label="Delete record" onClick={() => void remove(row)}><Trash2 size={14} /></button></div></td></tr>)}
           {!visible.length && <tr><td className="empty" colSpan={module.fields.length + 1}>{rows.length ? 'No records match your search.' : `No ${module.title.toLowerCase()} records yet.`}</td></tr>}
         </tbody></table></div>}
       </section>
+      {qrRow && <ClassroomQrModal classroomId={qrRow.id} roomNo={String(qrRow.roomNo ?? qrRow.id)} mountId={String(qrRow.mountId ?? '')} mountName={String(qrRow.mountName ?? '')} onClose={() => setQrRow(null)} />}
       {editing && <Modal title={editing === 'new' ? `Add ${singular(module.title)}` : `Edit ${singular(module.title)}`} onClose={() => setEditing(null)} footer={<><button className="btn btn-outline" onClick={() => setEditing(null)}>Cancel</button><button className="btn" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button></>}>
         <div className="form-grid">{module.fields.map((field) => <label key={field.key} className={`field${field.type === 'textarea' ? ' full' : ''}`}><span>{field.label}{field.required ? ' *' : ''}</span>{field.type === 'textarea' ? <textarea className="input" value={String(values[field.key] ?? '')} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))} /> : module.id === 'classrooms' && field.key === 'mountId' ? <select className="input" value={String(values[field.key] ?? '')} onChange={(event) => setValues((current) => ({ ...current, mountId: event.target.value }))}><option value="">No mount phone</option>{mounts.map((user) => <option key={user.uid} value={user.uid}>{user.displayName || user.email}</option>)}</select> : field.type === 'select' ? <select className="input" value={String(values[field.key] ?? '')} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}><option value="">Select</option>{field.options?.map((option) => <option key={option} value={option}>{option}</option>)}</select> : field.type === 'checkbox' ? <input type="checkbox" checked={Boolean(values[field.key])} onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.checked }))} /> : <input className="input" type={field.type ?? 'text'} value={String(values[field.key] ?? '')} onChange={(event) => setValues((current) => ({ ...current, [field.key]: field.type === 'number' ? Number(event.target.value) : event.target.value }))} />}</label>)}</div>
       </Modal>}

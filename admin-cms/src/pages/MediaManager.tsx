@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { PageHead } from '../components/Layout';
 import { formatDate } from '../lib/format';
 import { firebaseStorage, firestore } from '../lib/firebase';
-import { deleteApiVideo, getApiVideos, uploadApiVideo, type ApiVideo } from '../lib/video-api';
+import { getApiVideos, removeApiVideo, uploadApiVideo, type ApiVideo } from '../lib/video-api';
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -60,9 +60,9 @@ export function MediaManagerPage() {
   };
 
   const removeVideo = async (video: ApiVideo) => {
-    if (!window.confirm(`Delete “${video.title}” from video storage?`)) return;
+    if (!window.confirm(`Remove “${video.title}” (ID ${video.id}) from the admin?`)) return;
     setBusy(true); setError('');
-    try { await deleteApiVideo(String(video.id)); await refresh(); }
+    try { await removeApiVideo(video); await refresh(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not delete the video.'); }
     finally { setBusy(false); }
   };

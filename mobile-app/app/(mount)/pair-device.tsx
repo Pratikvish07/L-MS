@@ -7,7 +7,7 @@ import { AppButton } from '@/components/common/AppButton';
 import { ErrorBanner } from '@/components/common/ErrorBanner';
 import { LoadingView } from '@/components/common/LoadingView';
 import { GradientCard } from '@/components/common/Visuals';
-import { ControlCodeCard } from '@/components/recording/ControlCodeCard';
+import { PairingQrCode } from '@/components/recording/PairingQrCode';
 import { colors, radius } from '@/constants/theme';
 import { useMount } from '@/context/MountContext';
 import { useAuth, useCurrentUser } from '@/hooks/useAuth';
@@ -16,7 +16,7 @@ import { confirm } from '@/utils/confirm';
 
 const STEPS = [
   'Instructor opens the Finetution instructor app',
-  'Taps “Connect recorder” and types this code',
+  'Taps “Scan classroom QR” and scans the QR printed in this room (or this screen)',
   'This phone switches to the camera, ready to record',
 ];
 
@@ -25,7 +25,7 @@ export default function PairDeviceScreen() {
   const user = useCurrentUser();
   const { signOut } = useAuth();
   const { pairing, loaded, deviceName } = useMount();
-  const { code, secondsLeft, error, rotate } = useControlCode(user, deviceName, loaded && !pairing);
+  const { code, error, rotate } = useControlCode(user, deviceName, loaded && !pairing);
 
   if (!loaded) return <LoadingView dark message="Connecting…" />;
   if (pairing) return <Redirect href="/camera-preview" />;
@@ -44,7 +44,13 @@ export default function PairDeviceScreen() {
           <Text style={styles.warn}>No classroom is locked to this phone yet. An admin can set one in the Admin CMS → User Manager.</Text>
         )}
 
-        <ControlCodeCard code={code} secondsLeft={secondsLeft} light />
+        {code ? (
+          <View style={styles.qrCard}>
+            <Text style={styles.qrTitle}>Scan to connect faculty phone</Text>
+            <PairingQrCode value={code} />
+            <Text style={styles.qrHelp}>Scan this QR from the Faculty phone to connect.</Text>
+          </View>
+        ) : null}
         {error && <ErrorBanner message={error} onRetry={rotate} />}
 
         <View style={styles.status}>
@@ -102,4 +108,7 @@ const styles = StyleSheet.create({
   device: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   deviceName: { color: colors.text, fontSize: 14, fontWeight: '700' },
   deviceMeta: { color: colors.textMuted, fontSize: 12 },
+  qrCard: { alignItems: 'center', gap: 8, padding: 16, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  qrTitle: { color: colors.text, fontWeight: '700', fontSize: 15 },
+  qrHelp: { color: colors.textMuted, fontSize: 12 },
 });

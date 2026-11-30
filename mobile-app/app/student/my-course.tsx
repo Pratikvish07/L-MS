@@ -10,7 +10,7 @@ import { Card, Chip, EmptyState, FilterChips, IconCircle, LecturePlayer, Progres
 import { accents, sColors, sRadius } from '@/constants/studentTheme';
 import { useStudentEnrollment } from '@/hooks/useStudent';
 import { subscribeToClassRecordings } from '@/services/recording.service';
-import { markLectureViewed, subscribeCourseSubjects, subscribeMyViews, type LectureViewRow, type StudentSubject } from '@/services/student.service';
+import { markLectureViewed, saveLectureProgress, subscribeCourseSubjects, subscribeMyViews, type LectureViewRow, type StudentSubject } from '@/services/student.service';
 import type { Recording } from '@/types/recording.types';
 import { formatDuration } from '@/utils/date';
 
@@ -112,7 +112,7 @@ export default function MyCourseScreen() {
           })}
           {!selected.lectures.length && <EmptyState icon="videocam-outline" title="No lectures yet" text="Lectures appear here as soon as your instructor's recording is uploaded." />}
         </ScrollView>
-        {playing && <LecturePlayer uri={playing.partFileIds[0]} title={playing.topic} onClose={() => setPlaying(null)} />}
+        {playing && <LecturePlayer uri={playing.partFileIds[0]} title={playing.topic} onClose={() => setPlaying(null)} onProgress={(seconds, duration) => void saveLectureProgress(user, playing.id, seconds, duration).catch(() => undefined)} />}
       </View>
     );
   }

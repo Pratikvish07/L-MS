@@ -12,6 +12,7 @@ const STATUS_CLASS: Record<RecordingStatus, string> = {
   uploading: 'pill-blue',
   uploaded: 'pill-green',
   published: 'pill-green',
+  archived: 'pill-gray',
   failed: 'pill-red',
 };
 

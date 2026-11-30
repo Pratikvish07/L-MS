@@ -1,6 +1,7 @@
 // Shared Firebase data model used by web and mobile.
 
-export type UserRole = 'faculty' | 'admin' | 'mount' | 'student';
+/** webmaster = technical super-administrator (SRS 3.4): system health, devices, audit, settings; no academic data. */
+export type UserRole = 'faculty' | 'admin' | 'webmaster' | 'mount' | 'student';
 
 export interface AppUser {
   uid: string;
@@ -12,6 +13,8 @@ export interface AppUser {
   active: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   facultyId: string;
+  /** Role Master role from User Manager. */
+  roleId?: string;
   subject: string;
   /** Mount devices: the classroom this tripod is locked to. */
   classroomId: string;
@@ -31,6 +34,7 @@ export type RecordingStatus =
   | 'uploading'
   | 'uploaded'
   | 'published'
+  | 'archived'
   | 'failed';
 
 export interface Recording {
@@ -76,7 +80,11 @@ export interface Recording {
   publishedAt: string;
   createdAt: string;
   updatedAt: string;
+  /** SRS 4.7 lifecycle events with their times, oldest first. */
+  statusHistory: StatusEvent[];
 }
+
+export interface StatusEvent { event: string; at: string; detail?: string }
 
 export interface Classroom {
   id: string;
@@ -149,3 +157,39 @@ export interface MountDevice {
   freeBytes: number;
   sessionTopic: string;
 }
+
+/** devices/{mountUid}: health reported by each classroom phone (SRS 4.4 / 6.3). */
+export interface DeviceHealth {
+  mountUid: string;
+  deviceName: string;
+  accountEmail: string;
+  platform: string;
+  osVersion: string;
+  appVersion: string;
+  classroomId: string;
+  classroomName: string;
+  state: string;
+  sessionId: string;
+  controlledBy: string;
+  freeBytes: number;
+  storageStatus: 'ok' | 'low' | 'critical';
+  micPermission: 'granted' | 'denied' | 'undetermined' | 'unknown';
+  /** FR-DEV-008: USB collar mic plugged in ('unsupported' = app build too old to check). */
+  usbMic: 'connected' | 'missing' | 'unsupported';
+  usbMicName: string;
+  pendingUploads: number;
+  failedUploads: number;
+  lastError: string;
+  lastErrorAt: string;
+  bootedAt: string;
+  lastHeartbeat: number;
+  /** When an admin last pressed Wake for this phone (ms), 0 if never. */
+  wakeRequestedAt: number;
+  /** The wakeRequestedAt value the phone last answered (echoed, so clocks do not matter). */
+  wakeAckFor: number;
+  /** Set once an offline alert was raised for this phone; cleared when it reports again. */
+  offlineNotifiedAt: string;
+}
+
+/** SRS FR-DEV-007 device states, derived from the latest heartbeat. */
+export type DeviceCondition = 'Offline' | 'Recording' | 'Uploading' | 'Microphone Error' | 'Storage Warning' | 'Fault' | 'Online';

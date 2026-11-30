@@ -7,6 +7,7 @@ service firebase.storage {
     function signedIn() { return request.auth != null; }
     function isAdmin() {
       return signedIn() && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.role == 'admin'
         && firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.isActive == true;
     }
     function profile() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data; }

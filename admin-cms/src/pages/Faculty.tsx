@@ -11,7 +11,7 @@ import { yearLabel } from '../lib/format';
 import { useStore } from '../lib/store';
 import type { AppUser, UserRole } from '../lib/types';
 
-const ROLE_TONE: Record<UserRole, 'green' | 'blue' | 'amber'> = { faculty: 'green', admin: 'blue', mount: 'amber', student: 'blue' };
+const ROLE_TONE: Record<UserRole, 'green' | 'blue' | 'amber'> = { faculty: 'green', admin: 'blue', webmaster: 'blue', mount: 'amber', student: 'blue' };
 
 /** Faculty Management (role fixed) and Users (all roles) share this page. */
 export function PeoplePage({ mode }: { mode: 'faculty' | 'users' }) {
@@ -140,6 +140,7 @@ export function PeoplePage({ mode }: { mode: 'faculty' | 'users' }) {
                       <div>
                         <div className="cell-title">{u.displayName}</div>
                         {u.facultyId && <div className="cell-sub">ID {u.facultyId}</div>}
+                        {(!u.facultyId || !u.roleId) && <div className="error-text" title="Edit in User Manager: choose a faculty role and enter an Instructor ID">Not registered: cannot connect recorders</div>}
                       </div>
                     </div>
                   </td>

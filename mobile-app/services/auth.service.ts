@@ -1,4 +1,5 @@
 import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut as firebaseSignOut, updateProfile } from 'firebase/auth';
+import { logAudit } from './audit.service';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import type { AppUser } from '@/types/auth.types';
 import { firebaseAuth, firestore } from './firebase';
@@ -14,7 +15,10 @@ export function friendlyAuthError(error: unknown) {
 }
 
 export async function signInWithEmail(email: string, password: string) {
+  // FR-AUTH-008: failed sign-ins are recorded by Google (Identity Platform logging), not by the
+  // app: a signed-out app cannot write to Firestore, and Cloud Functions are not deployed.
   await signInWithEmailAndPassword(firebaseAuth, email.trim().toLowerCase(), password);
+  logAudit('auth.login', 'user', firebaseAuth.currentUser?.uid ?? '');
 }
 export async function signOut() { await firebaseSignOut(firebaseAuth); }
 

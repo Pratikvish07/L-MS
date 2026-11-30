@@ -1,4 +1,5 @@
 import {
+  Archive,
   ArrowLeft,
   Book,
   Building2,
@@ -19,10 +20,28 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ConfirmDialog, Modal } from '../components/Modal';
 import { Spinner, StatusPill } from '../components/ui';
 import { VideoPlayer } from '../components/VideoPlayer';
-import { deleteRecording, publishRecording, saveRecordingNotes, updateRecordingMetadata, type RecordingEdit } from '../lib/firebase-data';
+import { archiveRecording, deleteRecording, publishRecording, saveRecordingNotes, updateRecordingMetadata, type RecordingEdit } from '../lib/firebase-data';
 import { formatBytes, formatDateTime, formatDuration, yearLabel } from '../lib/format';
 import { useStore } from '../lib/store';
 import type { Recording } from '../lib/types';
+
+const EVENT_LABEL: Record<string, string> = {
+  scheduled: 'Lecture scheduled by faculty',
+  start_requested: 'Start requested from faculty phone',
+  device_initializing: 'Classroom phone initializing',
+  start_rejected: 'Classroom phone could not start',
+  recording: 'Recording started',
+  stop_requested: 'Stop requested from faculty phone',
+  finalizing: 'Finalizing the video file',
+  upload_pending: 'Saved on the phone, waiting to upload',
+  upload_retry_requested: 'Upload retry requested',
+  uploading: 'Uploading',
+  processing: 'Processing',
+  ready_for_review: 'Ready for review',
+  published: 'Published to students',
+  archived: 'Archived',
+  failed: 'Failed',
+};
 
 function toLocalInput(iso: string) {
   if (!iso) return '';
@@ -196,8 +215,22 @@ export function RecordingDetailPage() {
     }
   };
 
-  const canPublish = recording.status === 'uploaded' || recording.status === 'published';
-  const activity = [
+  const archive = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await archiveRecording(recording);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Archive failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canPublish = recording.status === 'uploaded' || recording.status === 'published' || recording.status === 'archived';
+  // SRS 4.7: every lifecycle step with its time. Older lectures without a history fall back to the date fields.
+  const history = recording.statusHistory.map((e, i) => ({ key: `${e.event}-${i}`, at: e.at, label: EVENT_LABEL[e.event] ?? e.event, detail: e.detail, bad: e.event === 'failed' || e.event === 'start_rejected' }));
+  const legacy = [
     { at: recording.createdAt, label: `Session created by ${recording.facultyName}` },
     { at: recording.startedAt, label: 'Recording started on mount phone' },
     { at: recording.endedAt, label: 'Recording saved on mount phone' },
@@ -206,7 +239,9 @@ export function RecordingDetailPage() {
     { at: recording.updatedAt, label: 'Last updated' },
   ]
     .filter((a) => a.at)
-    .sort((a, b) => a.at.localeCompare(b.at));
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .map((a) => ({ key: a.label, at: a.at, label: a.label, detail: undefined as string | undefined, bad: false }));
+  const activity = history.length ? history : legacy;
 
   return (
     <>
@@ -222,6 +257,11 @@ export function RecordingDetailPage() {
             {recording.publicationStatus === 'published' ? <EyeOff size={16} /> : <Eye size={16} />}
             {recording.publicationStatus === 'published' ? 'Unpublish' : 'Publish'}
           </button>
+          {recording.status !== 'archived' && canPublish && (
+            <button className="btn btn-outline" onClick={archive} disabled={busy} title="Hide from students but keep the video">
+              <Archive size={16} /> Archive
+            </button>
+          )}
           <button className="btn btn-outline" onClick={() => setParams({ edit: '1' })}>
             <Pencil size={16} /> Edit
           </button>
@@ -311,10 +351,11 @@ export function RecordingDetailPage() {
           {tab === 'activity' && (
             <ul className="timeline">
               {activity.map((a) => (
-                <li key={a.label}>
-                  <span className="dot" aria-hidden />
+                <li key={a.key}>
+                  <span className="dot" style={a.bad ? { background: 'var(--red)' } : undefined} aria-hidden />
                   <div>
                     <div>{a.label}</div>
+                    {a.detail && <div className="cell-sub">{a.detail}</div>}
                     <div className="cell-sub">{formatDateTime(a.at)}</div>
                   </div>
                 </li>

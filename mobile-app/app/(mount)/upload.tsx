@@ -10,7 +10,6 @@ import { ErrorBanner } from '@/components/common/ErrorBanner';
 import { LoadingView } from '@/components/common/LoadingView';
 import { UploadProgress } from '@/components/recording/UploadProgress';
 import { colors, radius } from '@/constants/theme';
-import { useMount } from '@/context/MountContext';
 import { useScreenAwake } from '@/hooks/useScreenAwake';
 import { cleanupUploadedRecordings, getLocalRecording, getPlayableUri } from '@/services/local-recordings.service';
 import { cancelActiveUpload, UploadCancelledError, uploadRecording, type UploadStep } from '@/services/storage.service';
@@ -61,7 +60,6 @@ function LocalVideoModal({ uri, onClose }: { uri: string; onClose: () => void })
 export default function UploadScreen() {
   useScreenAwake();
   const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
-  const { setLocalState } = useMount();
   const [entry, setEntry] = useState<LocalRecording | null>(null);
   const [phase, setPhase] = useState<Phase>('loading');
   const [step, setStep] = useState<UploadStep>('uploading');
@@ -78,7 +76,6 @@ export default function UploadScreen() {
     setStep(isCompressionSupported && !item.compressed ? 'compressing' : 'uploading');
     setCompressFraction(0);
     setProgress({ fraction: 0, transferred: 0, total: item.fileSizeBytes });
-    setLocalState('uploading', item.sessionId);
     try {
       await uploadRecording(item, {
         onProgress: (fraction, transferred, total) => setProgress({ fraction, transferred, total }),
@@ -96,13 +93,14 @@ export default function UploadScreen() {
         setError(e instanceof Error ? e.message : String(e));
         setPhase('failed');
       }
-    } finally {
-      setLocalState('idle', '');
     }
-  }, [setLocalState]);
+  }, []);
 
+  // Load and start once per session ID (never restart an upload because a callback changed).
+  const startedRef = useRef('');
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || startedRef.current === sessionId) return;
+    startedRef.current = sessionId;
     getLocalRecording(sessionId).then((item) => {
       if (!item) {
         setPhase('missing');
@@ -165,6 +163,7 @@ export default function UploadScreen() {
           <Text style={styles.subtitle}>Your lecture has been uploaded successfully.</Text>
           <View style={styles.summary}>
             <Text style={styles.summaryTitle}>{entry.metadata.topic}</Text>
+            <Text style={styles.summaryMeta}>File: {entry.videoUri.split('/').pop() || `${entry.sessionId}.mp4`}</Text>
             <Text style={styles.summaryMeta}>
               {entry.metadata.className} · {entry.metadata.classroomName} · {formatDuration(entry.durationSeconds)} ·{' '}
               {formatBytes(entry.fileSizeBytes, 1)}

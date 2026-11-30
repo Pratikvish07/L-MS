@@ -14,9 +14,10 @@ import { colors } from '@/constants/theme';
 import { useCurrentUser } from '@/hooks/useAuth';
 import { useCatalog } from '@/hooks/useCatalog';
 import { useFacultyPairing } from '@/hooks/usePairing';
-import { assignSession } from '@/services/pairing.service';
+import { assignSession, sendCommand } from '@/services/pairing.service';
 import { createRecordingSession } from '@/services/recording.service';
 import type { Batch, Subject } from '@/types/catalog.types';
+import { formatBytes } from '@/utils/file-size';
 import { goBack } from '@/utils/navigation';
 
 /** Who teaches `subject` in `batch`: the batch override, else the course default (older data: facultyUids). */
@@ -33,7 +34,7 @@ export default function NewRecordingScreen() {
   const user = useCurrentUser();
   const insets = useSafeAreaInsets();
   const { subjects, batches, courses, loading, error: catalogError } = useCatalog();
-  const { pairing } = useFacultyPairing(user.uid);
+  const { pairing, online } = useFacultyPairing(user.uid);
 
   const [chosenCourseId, setCourseId] = useState('');
   const [chosenBatchId, setBatchId] = useState('');
@@ -80,6 +81,16 @@ export default function NewRecordingScreen() {
   const lockedRoomId = pairing?.mountStatus?.classroomId || '';
   const lockedRoomName = pairing?.mountStatus?.classroomName || '';
 
+  // SRS FR-TEA-012 / 9.1 / 9.3: say up front why recording will not start, instead of failing silently.
+  const freeBytes = pairing?.mountStatus?.freeBytes ?? 0;
+  const recorderWarning = !pairing
+    ? 'No classroom recorder is connected. Pair one from Devices (enter the code shown on the classroom phone), or this phone will record the lecture itself.'
+    : !online
+      ? `${pairing.deviceName} is offline. The lecture will be saved, but recording will not start until the classroom phone reconnects.`
+      : freeBytes > 0 && freeBytes < 1024 * 1024 * 1024
+        ? `${pairing.deviceName} has only ${formatBytes(freeBytes)} free. It may refuse to record until space is freed.`
+        : null;
+
 
   const handleNext = async () => {
     const next: Errors = {};
@@ -113,7 +124,13 @@ export default function NewRecordingScreen() {
         lectureNumber: lectureNumber.trim(),
         recordedAt,
       });
-      if (pairing?.mountUid) await assignSession(pairing.mountUid, { sessionId, metadata });
+      if (pairing?.mountUid) {
+        await assignSession(pairing.mountUid, { sessionId, metadata });
+        // The metadata confirmation is the SRS "Start Class" action. With an
+        // online paired recorder, start it automatically; otherwise the
+        // existing lecture-details/manual flow remains available.
+        if (online) await sendCommand(user, pairing.mountUid, 'start', sessionId);
+      }
       router.replace({ pathname: '/recording-details/[id]', params: { id: sessionId } });
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : 'Could not create the lecture.');
@@ -142,8 +159,16 @@ export default function NewRecordingScreen() {
             <DateTimeField label="Lecture date" value={recordedAt} onChange={setRecordedAt} error={errors.recordedAt} />
 
 
+            {recorderWarning && (
+              <View accessibilityRole="alert" style={styles.warning}>
+                <Text style={styles.warningText}>{recorderWarning}</Text>
+              </View>
+            )}
+            {pairing && online && !recorderWarning && (
+              <Text style={styles.ready}>{pairing.deviceName} is online{lockedRoomName ? ` in ${lockedRoomName}` : ''}. Confirming starts the recording.</Text>
+            )}
             {submitError && <ErrorBanner message={submitError} />}
-            <Text style={styles.hint}>Next opens the lecture, where you start and stop the recording.</Text>
+            <Text style={styles.hint}>Check the details above: Next confirms them and opens the lecture, where you can see the recorder status and stop the recording.</Text>
           </ScrollView>
           <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
             <AppButton title="Next" iconRight="arrow-forward" onPress={handleNext} loading={submitting} />
@@ -158,5 +183,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.surface },
   content: { padding: 16, gap: 16 },
   hint: { fontSize: 12, color: colors.textMuted, textAlign: 'center' },
+  warning: { padding: 12, borderRadius: 12, backgroundColor: colors.amberSoft },
+  warningText: { fontSize: 14, color: '#92400E' },
+  ready: { fontSize: 13, color: colors.textMuted, textAlign: 'center' },
   footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
 });

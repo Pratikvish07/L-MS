@@ -16,3 +16,6 @@ video-api/.env
 video-api/service-account.json
 video-api/uploads/
 functions/node_modules/
+
+# Cloud Functions provider credentials
+functions/.env

@@ -11,7 +11,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useStudentEnrollment } from '@/hooks/useStudent';
 import { subscribeToClassRecordings } from '@/services/recording.service';
 import {
-  markLectureViewed, subscribeBatchAssessments, subscribeMyMarks, subscribeMySubmissions, subscribeMyViews,
+  markLectureViewed, saveLectureProgress, subscribeBatchAssessments, subscribeMyMarks, subscribeMySubmissions, subscribeMyViews,
   type LectureViewRow, type StudentAssessment, type StudentMark, type Submission,
 } from '@/services/student.service';
 import type { Recording } from '@/types/recording.types';
@@ -75,6 +75,7 @@ export default function StudentHome() {
             <Text style={styles.hello}>{greeting()},</Text>
             <Text style={styles.name} numberOfLines={1}>{user.displayName.split(' ')[0]} 👋</Text>
           </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Notifications" onPress={() => router.push('/notifications' as any)} style={styles.iconBtn}><Ionicons name="notifications-outline" size={21} color={sColors.text} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Sign out" onPress={signOut} style={styles.iconBtn}><Ionicons name="log-out-outline" size={21} color={sColors.text} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => go('/student/profile')} style={styles.avatar}><Text style={styles.avatarText}>{initials(user.displayName)}</Text></Pressable>
         </View>
@@ -160,7 +161,7 @@ export default function StudentHome() {
           </Card>
         )}
       </ScrollView>
-      {playing && <LecturePlayer uri={playing.partFileIds[0]} title={playing.topic} onClose={() => setPlaying(null)} />}
+      {playing && <LecturePlayer uri={playing.partFileIds[0]} title={playing.topic} onClose={() => setPlaying(null)} onProgress={(seconds, duration) => void saveLectureProgress(user, playing.id, seconds, duration).catch(() => undefined)} />}
     </View>
   );
 }

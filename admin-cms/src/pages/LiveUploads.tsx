@@ -1,18 +1,40 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 
+import { DeviceRegistryTable } from '../components/DeviceRegistry';
 import { PageHead } from '../components/Layout';
 import { Pill, StatusPill } from '../components/ui';
 import { formatBytes, formatDateTime } from '../lib/format';
 import { useStore } from '../lib/store';
+import { wakeMountPhones } from '../lib/wake';
 
 const ACTIVE = ['recording', 'saved_locally', 'uploading', 'failed'];
-const ONLINE_WINDOW_MS = 60_000;
 const LIVE_RECORDING_WINDOW_MS = 15 * 60_000;
 
 export function LiveUploadsPage() {
-  const { recordings, devices } = useStore();
+  const { recordings, devices, deviceHealth, settings, users } = useStore();
+  // Phones send a heartbeat every 2 minutes; a shorter window showed them offline between beats.
+  const onlineWindowMs = settings.deviceOfflineMinutes * 60_000;
+  const facultyName = (uid: string) => users.find((u) => u.uid === uid)?.displayName || 'Faculty';
   const [now, setNow] = useState(Date.now());
+  const [waking, setWaking] = useState<string[]>([]);
+  const [wakeNote, setWakeNote] = useState<{ tone: 'notice' | 'alert'; text: string } | null>(null);
+
+  /** uid = one phone; undefined = every classroom phone that has reported. */
+  const wake = async (uid?: string) => {
+    const key = uid ?? 'all';
+    setWaking((current) => [...current, key]);
+    setWakeNote(null);
+    try {
+      const result = await wakeMountPhones(uid ? [uid] : deviceHealth.map((d) => d.mountUid));
+      setWakeNote({ tone: 'notice', text: `Ping sent to ${result.requested} phone${result.requested === 1 ? '' : 's'}. A phone whose recorder app is running shows “Awake” within a few seconds. “Did not answer” means the app is closed, the screen is off or the phone is offline: someone has to check it in the room.` });
+    } catch (cause) {
+      setWakeNote({ tone: 'alert', text: cause instanceof Error ? `Could not send the ping: ${cause.message}` : 'Could not send the ping.' });
+    } finally {
+      setWaking((current) => current.filter((item) => item !== key));
+    }
+  };
+
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 10_000);
@@ -27,7 +49,18 @@ export function LiveUploadsPage() {
 
   return (
     <>
-      <PageHead title="Live Uploads" subtitle="Recordings in progress and mount phone status, updated in real time" />
+      <PageHead title="Recorder Devices" subtitle="Classroom phones, recordings in progress and uploads, updated in real time" />
+
+      <section className="card" style={{ marginBottom: 16 }}>
+        <div className="card-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <h2>Classroom phones</h2>
+          <button className="btn btn-sm" disabled={waking.includes('all') || deviceHealth.length === 0} onClick={() => void wake()} title="Check that every classroom phone is awake and its recorder app is running">
+            {waking.includes('all') ? 'Pinging…' : 'Ping all phones'}
+          </button>
+        </div>
+        {wakeNote && <div className={wakeNote.tone} role="status" style={{ margin: '0 16px 12px' }}>{wakeNote.text}</div>}
+        <DeviceRegistryTable devices={deviceHealth} now={now} offlineMinutes={settings.deviceOfflineMinutes} requireUsbMic={settings.requireUsbMic} facultyName={facultyName} onWake={(uid) => void wake(uid)} waking={waking} />
+      </section>
 
       <section className="card" style={{ marginBottom: 16 }}>
         <div className="card-head">
@@ -90,7 +123,7 @@ export function LiveUploadsPage() {
 
       <section className="card">
         <div className="card-head">
-          <h2>Mount devices</h2>
+          <h2>Faculty control sessions</h2>
         </div>
         <div className="table-wrap">
           <table>
@@ -114,7 +147,7 @@ export function LiveUploadsPage() {
                 </tr>
               )}
               {devices.map((d) => {
-                const online = d.lastSeen > 0 && now - d.lastSeen < ONLINE_WINDOW_MS;
+                const online = d.lastSeen > 0 && now - d.lastSeen < onlineWindowMs;
                 return (
                   <tr key={d.mountUid}>
                     <td className="cell-title">{d.deviceName}</td>

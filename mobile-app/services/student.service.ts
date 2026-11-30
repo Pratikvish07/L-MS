@@ -139,7 +139,7 @@ export function subscribeMyMarks(uid: string, onData: (rows: StudentMark[]) => v
 
 /* ---------------------------------------------------------- lecture views */
 
-export interface LectureViewRow { id: string; recordingId: string; subjectId: string; lastViewedAt: string; views: number; }
+export interface LectureViewRow { id: string; recordingId: string; subjectId: string; lastViewedAt: string; views: number; watchedSeconds?: number; completed?: boolean; }
 
 /** Records that the student opened a lecture (lectureViews/{uid}_{recordingId}); the admin dashboard reads this. */
 export async function markLectureViewed(student: AppUser, lecture: { id: string; courseId: string; batchId: string; subjectId: string }) {
@@ -151,6 +151,13 @@ export async function markLectureViewed(student: AppUser, lecture: { id: string;
     ...(existing?.exists() ? {} : { firstViewedAt: now() }), lastViewedAt: now(), views, completed: true,
   }, { merge: true });
   await updateDoc(doc(firestore, 'users', student.uid), { lastActiveAt: now() }).catch(() => undefined);
+}
+
+/** Save resumable playback progress without creating a second analytics model. */
+export async function saveLectureProgress(student: AppUser, recordingId: string, watchedSeconds: number, durationSeconds: number) {
+  const ref = doc(firestore, 'lectureViews', `${student.uid}_${recordingId}`);
+  const completed = durationSeconds > 0 && watchedSeconds >= durationSeconds * 0.9;
+  await setDoc(ref, { lastViewedAt: now(), watchedSeconds: Math.max(0, Math.round(watchedSeconds)), completed }, { merge: true });
 }
 
 export function subscribeMyViews(uid: string, onData: (rows: LectureViewRow[]) => void, onError: OnError) {

@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { useEffect } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
@@ -76,8 +77,13 @@ export function FilterChips<T extends string>({ options, value, onChange }: { op
   );
 }
 
-export function LecturePlayer({ uri, title, onClose }: { uri: string; title: string; onClose: () => void }) {
+export function LecturePlayer({ uri, title, onClose, onProgress }: { uri: string; title: string; onClose: () => void; onProgress?: (seconds: number, duration: number) => void }) {
   const player = useVideoPlayer(uri, (videoPlayer) => videoPlayer.play());
+  useEffect(() => {
+    if (!onProgress) return;
+    const timer = setInterval(() => onProgress(player.currentTime, player.duration), 5000);
+    return () => clearInterval(timer);
+  }, [onProgress, player]);
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={styles.playerScreen}>

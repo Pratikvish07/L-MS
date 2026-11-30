@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpenCheck, CalendarDays, ClipboardCheck, Download, FileQuestion, FileText, ListChecks, Paperclip, Plus, Timer, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, BookOpenCheck, CalendarDays, CheckCircle2, ClipboardCheck, CloudOff, Loader2, PlayCircle, TriangleAlert, UserRound, Download, FileQuestion, FileText, ListChecks, Paperclip, Plus, Timer, Trash2, Upload } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 
@@ -12,10 +12,14 @@ import {
 import { subscribeCourse, subscribeCourseBatches, subscribeCourseEnrollments, subscribeCourseSubjects, type Course, type CourseBatch, type CourseSubject, type Enrollment } from '../lib/courses';
 import { formatDate } from '../lib/format';
 import { useStore } from '../lib/store';
+import { attachUploadedVideo } from '../lib/firebase-data';
+import { uploadApiVideo } from '../lib/video-api';
 import { MarksMatrix } from './MarksMatrix';
+import { PreviewModal } from './Lectures';
+import type { Recording } from '../lib/types';
 
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
-type Tab = 'test' | 'assignment' | 'marks';
+type Tab = 'lectures' | 'test' | 'assignment' | 'marks';
 
 /** Subject hub: Tests, Assignments and Marks for one subject of a course. */
 export function SubjectPage() {
@@ -26,7 +30,9 @@ export function SubjectPage() {
   const [batches, setBatches] = useState<CourseBatch[]>([]);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [assessments, setAssessments] = useState<Assessment[] | null>(null);
-  const [tab, setTab] = useState<Tab>('test');
+  const [tab, setTab] = useState<Tab>('lectures');
+  const { recordings } = useStore();
+  const [previewing, setPreviewing] = useState<Recording | null>(null);
   const [editing, setEditing] = useState<Assessment | AssessmentType | null>(null);
   const [error, setError] = useState('');
 
@@ -57,12 +63,15 @@ export function SubjectPage() {
       {error && <div className="alert" role="alert">{error}</div>}
 
       <div className="subject-actions">
+        <button className={`action-tile${tab === 'lectures' ? ' active' : ''}`} onClick={() => setTab('lectures')}><PlayCircle size={22} aria-hidden /><strong>Lectures</strong><small>{recordings.filter((r) => r.subjectId === subjectId).length} recorded</small></button>
         <button className={`action-tile${tab === 'test' ? ' active' : ''}`} onClick={() => setTab('test')}><FileQuestion size={22} aria-hidden /><strong>Tests</strong><small>{tests.length} created</small></button>
         <button className={`action-tile${tab === 'assignment' ? ' active' : ''}`} onClick={() => setTab('assignment')}><ClipboardCheck size={22} aria-hidden /><strong>Assignments</strong><small>{assignments.length} created</small></button>
         <button className={`action-tile${tab === 'marks' ? ' active' : ''}`} onClick={() => setTab('marks')}><ListChecks size={22} aria-hidden /><strong>Marks</strong><small>By batch and student</small></button>
       </div>
 
-      {tab === 'marks' ? (
+      {tab === 'lectures' ? (
+        <SubjectLectures lectures={recordings.filter((r) => r.subjectId === subjectId)} batches={batches} onPreview={setPreviewing} />
+      ) : tab === 'marks' ? (
         <MarksMatrix assessments={assessments ?? []} batches={batches} enrollments={enrollments} />
       ) : (
         <section className="card card-pad">
@@ -98,6 +107,7 @@ export function SubjectPage() {
         </section>
       )}
 
+      {previewing && <PreviewModal recording={previewing} onClose={() => setPreviewing(null)} />}
       {editing && <AssessmentModal course={course} subject={subject} batches={batches} assessment={typeof editing === 'string' ? null : editing} type={typeof editing === 'string' ? editing : editing.type} onClose={() => setEditing(null)} onCreated={(id) => navigate(`/courses/${courseId}/subjects/${subjectId}/assessments/${id}`)} />}
     </>
   );
@@ -200,5 +210,80 @@ export function AssessmentModal({ course, subject, batches, assessment, type, on
         </div>
       </div>
     </Modal>
+  );
+}
+
+const isUploaded = (r: Recording) => r.status === 'uploaded' || r.status === 'published';
+
+/** Lectures of one subject, grouped by batch, newest lecture number last; click a card to preview. */
+function SubjectLectures({ lectures, batches, onPreview }: { lectures: Recording[]; batches: CourseBatch[]; onPreview: (r: Recording) => void }) {
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState('');
+  const uploadLecture = async (recording: Recording, file: File | undefined) => {
+    if (!file) return;
+    setUploading(recording.id); setUploadError('');
+    try {
+      const video = await uploadApiVideo(`${recording.topic} - ${recording.sessionId}`, file);
+      await attachUploadedVideo(recording, video);
+    } catch (e) { setUploadError(e instanceof Error ? e.message : 'Video upload failed.'); }
+    finally { setUploading(null); }
+  };
+  const [batchId, setBatchId] = useState('');
+  const [status, setStatus] = useState<'all' | 'uploaded' | 'not-uploaded'>('all');
+  const shown = lectures
+    .filter((r) => (!batchId || r.batchId === batchId) && (status === 'all' || (status === 'uploaded') === isUploaded(r)))
+    .sort((a, b) => a.batchName.localeCompare(b.batchName) || (Number(a.lectureNumber) || 1e9) - (Number(b.lectureNumber) || 1e9) || a.recordedAt.localeCompare(b.recordedAt));
+  const groups = [...new Map(shown.map((r) => [r.batchId, r.batchName || batches.find((b) => b.id === r.batchId)?.name || 'Batch'])).entries()];
+  const uploaded = lectures.filter(isUploaded).length;
+
+  return (
+    <section className="card card-pad">
+      <div className="section-head">
+        <h2>Lectures</h2>
+        <span className="cell-sub">{lectures.length} recorded · {uploaded} uploaded · {lectures.length - uploaded} not uploaded</span>
+      </div>
+      <div className="lecture-filters">
+        <div className="chips" role="tablist" aria-label="Batch">
+          <button role="tab" aria-selected={!batchId} className={`filter-chip${!batchId ? ' active' : ''}`} onClick={() => setBatchId('')}>All batches <b>{lectures.length}</b></button>
+          {batches.map((b) => <button key={b.id} role="tab" aria-selected={batchId === b.id} className={`filter-chip${batchId === b.id ? ' active' : ''}`} onClick={() => setBatchId(b.id)}>{b.name} <b>{lectures.filter((r) => r.batchId === b.id).length}</b></button>)}
+        </div>
+        <div className="seg" role="tablist" aria-label="Video status">
+          {([['all', 'All'], ['uploaded', 'Uploaded'], ['not-uploaded', 'Not uploaded']] as const).map(([key, label]) => <button key={key} role="tab" aria-selected={status === key} className={status === key ? 'active' : ''} onClick={() => setStatus(key)}>{label}</button>)}
+        </div>
+      </div>
+      {groups.map(([id, name]) => (
+        <div key={id} className="lecture-section">
+          <h2>{name}</h2>
+          <div className="lecture-grid">
+            {shown.filter((r) => r.batchId === id).map((r) => (
+              <button key={r.id} className="lecture-card" onClick={() => onPreview(r)} aria-label={`Preview lecture ${r.lectureNumber} ${r.topic}`}>
+                <div className="lecture-top">
+                  <span className="lecture-no">{r.lectureNumber ? `L${r.lectureNumber}` : '—'}</span>
+                  {isUploaded(r) ? <span className="icon-chip ok"><CheckCircle2 size={14} aria-hidden /> Uploaded</span>
+                    : r.status === 'uploading' ? <span className="icon-chip info"><Loader2 size={14} aria-hidden /> {r.uploadProgress}%</span>
+                    : r.status === 'failed' ? <span className="icon-chip bad"><TriangleAlert size={14} aria-hidden /> Failed</span>
+                    : <span className="icon-chip warn"><CloudOff size={14} aria-hidden /> Not uploaded</span>}
+                </div>
+                <strong className="lecture-title">{r.topic}</strong>
+                <div className="lecture-meta">
+                  <span><CalendarDays size={13} aria-hidden /> {r.recordedAt ? formatDate(r.recordedAt) : 'No date'}</span>
+                  {r.facultyName && <span><UserRound size={13} aria-hidden /> {r.facultyName}</span>}
+                </div>
+                {r.status === 'failed' && r.errorMessage && <p className="lecture-error" title={r.errorMessage}>{r.errorMessage}</p>}
+                <div className="lecture-foot">
+                  <span className={`icon-chip${r.storagePath ? ' ok' : ''}`}><PlayCircle size={14} aria-hidden /> {r.storagePath ? 'Play video' : 'No video yet'}</span>
+                  {!isUploaded(r) && <label className="btn btn-outline btn-sm" onClick={(e) => e.stopPropagation()}>
+                    {uploading === r.id ? 'Uploading…' : 'Upload video'}
+                    <input type="file" accept="video/*" hidden disabled={uploading !== null} onChange={(e) => void uploadLecture(r, e.target.files?.[0])} />
+                  </label>}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      {!shown.length && <div className="empty">{lectures.length ? 'No lectures match these filters.' : 'No lectures for this subject yet. Instructors record them in the app by choosing this course, batch and subject.'}</div>}
+      {uploadError && <div className="alert" role="alert">{uploadError}</div>}
+    </section>
   );
 }
