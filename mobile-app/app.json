@@ -9,10 +9,11 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.rayatbahrauniversity.lmsrecorder"
+      "bundleIdentifier": "com.finetution.app"
     },
     "android": {
-      "package": "com.rayatbahrauniversity.lmsrecorder",
+      "package": "com.finetution.app",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/logo.png"

@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "80786242921",
+    "firebase_url": "https://rayatbahrauniversity-8389f-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "rayatbahrauniversity-8389f",
+    "storage_bucket": "rayatbahrauniversity-8389f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:80786242921:android:b53b82fe3d504b0dc951f8",
+        "android_client_info": {
+          "package_name": "com.finetution.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBAgemydvqSKJ3pYiv4fuWdWirNVxiaDgs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -15,11 +15,30 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_VIDEO_API_BASE_URL": "https://nvqf.vocmanindia.com",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyBGeS5dDxQJjAo_-XmOYSu0pgONfMNu9zA",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "rayatbahrauniversity-8389f.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "rayatbahrauniversity-8389f",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "rayatbahrauniversity-8389f.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "80786242921",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:80786242921:web:b974e576257959a1c951f8",
+        "EXPO_PUBLIC_PAIRING_CODE_TTL_SECONDS": "300"
       }
     },
-    
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_VIDEO_API_BASE_URL": "https://nvqf.vocmanindia.com",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyBGeS5dDxQJjAo_-XmOYSu0pgONfMNu9zA",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "rayatbahrauniversity-8389f.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "rayatbahrauniversity-8389f",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "rayatbahrauniversity-8389f.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "80786242921",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:80786242921:web:b974e576257959a1c951f8",
+        "EXPO_PUBLIC_PAIRING_CODE_TTL_SECONDS": "300"
+      }
     }
   },
   "submit": {

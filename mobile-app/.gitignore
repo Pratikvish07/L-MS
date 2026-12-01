@@ -42,3 +42,6 @@ yarn-error.*
 
 # env
 .env
+
+# Firebase config (iOS only — Android google-services.json is committed because EAS Build requires it)
+GoogleService-Info.plist
